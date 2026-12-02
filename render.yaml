@@ -17,6 +17,8 @@ services:
         sync: false
       - key: TTS_ENDPOINT_URL
         value: gemini
+      - key: ELEVENLABS_API_KEY
+        sync: false
       - key: TTS_API_KEY
         sync: false
       - key: CUSTOM_CHAT_BASE_URL
@@ -25,7 +27,11 @@ services:
         sync: false
       - key: CUSTOM_CHAT_API_KEY
         sync: false
+      - key: DEFAULT_VOICE
+        value: camila-ar
       - key: ALLOWED_ORIGINS
-        value: https://st.laclaveargentina.shop
+        value: "*"
       - key: BRIDGE_API_KEY
+        sync: false
+      - key: API_TOKEN
         sync: false

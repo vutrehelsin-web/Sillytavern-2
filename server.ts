@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
+import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
@@ -128,6 +129,28 @@ function resolveGeminiVoice(rawVoice: string): {
   };
 }
 
+function ensureWavBuffer(buf: Buffer, mimeType?: string): Buffer {
+  if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'RIFF') {
+    return buf;
+  }
+  const rateMatch = (mimeType || '').match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + buf.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(buf.length, 40);
+  return Buffer.concat([header, buf]);
+}
+
 async function synthesizeGeminiSpeech(params: {
   text: string;
   voice: string;
@@ -139,11 +162,19 @@ async function synthesizeGeminiSpeech(params: {
       'GEMINI_API_KEY is not configured on the server for Native Gemini TTS.'
     );
   }
-  const modelUsed =
-    params.model === 'gemini-3.8-flash-tts'
-      ? 'gemini-3.8-flash-tts'
-      : 'gemini-3.8-flash-lite-tts';
+  const requested = params.model.trim();
+  const explicitPreviewModels = new Set([
+    'gemini-2.5-flash-preview-tts',
+    'gemini-2.5-pro-preview-tts',
+    'gemini-3.1-flash-tts-preview',
+    'gemini-3.8-flash-tts',
+    'gemini-3.8-flash-lite-tts',
+  ]);
+  const modelUsed = explicitPreviewModels.has(requested)
+    ? requested
+    : 'gemini-3.8-flash-lite-tts';
   const { voiceName, style } = resolveGeminiVoice(params.voice);
+  const supportsSpeechMetadata = modelUsed.startsWith('gemini-3.8-');
 
   const response = await ai.models.generateContent({
     model: modelUsed,
@@ -151,10 +182,12 @@ async function synthesizeGeminiSpeech(params: {
       {
         role: 'user',
         parts: [
-          {
-            text: params.text,
-            speechMetadata: { style },
-          },
+          supportsSpeechMetadata
+            ? {
+                text: params.text,
+                speechMetadata: { style },
+              }
+            : { text: params.text },
         ],
       },
     ],
@@ -168,14 +201,119 @@ async function synthesizeGeminiSpeech(params: {
     },
   });
 
-  const base64Audio =
-    response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-  if (!base64Audio) {
+  const inlinePart =
+    response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+  if (!inlinePart?.data) {
     throw new Error('Gemini TTS returned no audio data.');
   }
+  const rawBuffer = Buffer.from(inlinePart.data, 'base64');
   return {
-    audioBuffer: Buffer.from(base64Audio, 'base64'),
+    audioBuffer: ensureWavBuffer(rawBuffer, inlinePart.mimeType),
     modelUsed,
+  };
+}
+
+const ELEVENLABS_VOICE_ALIASES: Record<string, string> = {
+  rachel: '21m00Tcm4TlvDq8ikWAM',
+  bella: 'EXAVITQu4vr4xnSDxMaL',
+  elli: 'MF3mGyEYCl7XYWbV9V6O',
+  adam: 'pNInz6obpgDQGcFmaJgB',
+  antoni: 'ErXwobaYiN019PkySvjV',
+  josh: 'TxGEqnHWrfWFTfGW9XjX',
+  george: 'JBFqnCBsd6RMkjVDRZzb',
+  'camila-ar': 'EXAVITQu4vr4xnSDxMaL',
+  'valentina-ar': '21m00Tcm4TlvDq8ikWAM',
+  'lucia-ar': 'EXAVITQu4vr4xnSDxMaL',
+  'sofia-ar': '21m00Tcm4TlvDq8ikWAM',
+  'julieta-misiones-ar': '21m00Tcm4TlvDq8ikWAM',
+  'clone-qa-palermo': '21m00Tcm4TlvDq8ikWAM',
+  'clone-qa-ivr': 'EXAVITQu4vr4xnSDxMaL',
+  kore: '21m00Tcm4TlvDq8ikWAM',
+  zephyr: 'EXAVITQu4vr4xnSDxMaL',
+  puck: 'ErXwobaYiN019PkySvjV',
+  charon: 'pNInz6obpgDQGcFmaJgB',
+  fenrir: 'TxGEqnHWrfWFTfGW9XjX',
+};
+
+function resolveElevenLabsVoiceId(rawVoice: string): string {
+  const trimmed = rawVoice.trim();
+  const alias = ELEVENLABS_VOICE_ALIASES[trimmed.toLowerCase()];
+  return alias || trimmed || 'JBFqnCBsd6RMkjVDRZzb';
+}
+
+function getElevenLabsClient(): ElevenLabsClient | null {
+  const apiKey =
+    process.env.ELEVENLABS_API_KEY?.trim() ||
+    process.env.TTS_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_ELEVENLABS_API_KEY') {
+    return null;
+  }
+  return new ElevenLabsClient({ apiKey });
+}
+
+async function synthesizeElevenLabsSpeech(params: {
+  text: string;
+  voice: string;
+  model: string;
+  responseFormat: string;
+  stability?: number;
+  similarityBoost?: number;
+  speed?: number;
+}): Promise<{ audioBuffer: Buffer; mimeType: string; modelUsed: string; voiceIdUsed: string }> {
+  const client = getElevenLabsClient();
+  if (!client) {
+    throw new Error(
+      'ELEVENLABS_API_KEY is not configured on the server for ElevenLabs TTS.'
+    );
+  }
+
+  const voiceId = resolveElevenLabsVoiceId(params.voice);
+  const requestedModel = params.model.trim();
+  const modelId =
+    requestedModel && !requestedModel.startsWith('gemini-')
+      ? requestedModel
+      : 'eleven_v4';
+
+  const fmt = params.responseFormat.trim().toLowerCase();
+  const outputFormat =
+    fmt === 'wav'
+      ? 'wav_24000'
+      : fmt === 'opus'
+        ? 'opus_48000_128'
+        : 'mp3_44100_128';
+  const mimeType =
+    fmt === 'wav'
+      ? 'audio/wav'
+      : fmt === 'opus'
+        ? 'audio/ogg'
+        : 'audio/mpeg';
+
+  const audioStream = await client.textToSpeech.convert(voiceId, {
+    text: params.text,
+    modelId,
+    outputFormat,
+    voiceSettings: {
+      stability:
+        typeof params.stability === 'number'
+          ? Math.min(1, Math.max(0, params.stability))
+          : 0.55,
+      similarityBoost:
+        typeof params.similarityBoost === 'number'
+          ? Math.min(1, Math.max(0, params.similarityBoost))
+          : 0.78,
+      speed:
+        typeof params.speed === 'number'
+          ? Math.min(1.2, Math.max(0.7, params.speed))
+          : 1.0,
+    },
+  });
+
+  const arrayBuffer = await new globalThis.Response(audioStream).arrayBuffer();
+  return {
+    audioBuffer: Buffer.from(arrayBuffer),
+    mimeType,
+    modelUsed: modelId,
+    voiceIdUsed: voiceId,
   };
 }
 
@@ -638,47 +776,8 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
 
-  const sendHealth = (_req: Request, res: Response): void => {
-    res.json({
-      ok: true,
-      service: 'sillytavern-voice',
-      node: process.version,
-      hasGeminiKey: Boolean(getGeminiClient()),
-      hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
-      hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
-      defaultTtsEndpoint: DEFAULT_TTS_ENDPOINT,
-    });
-  };
-
-  app.get('/health', sendHealth);
-  app.get('/api/health', sendHealth);
-
-  app.get('/api/voices', (_req: Request, res: Response) => {
-    res.json({
-      voices: GEMINI_TTS_VOICES,
-      prebuiltVoices: ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir'],
-    });
-  });
-
-  const getLanUrls = (): string[] => {
-    const nets = os.networkInterfaces();
-    const urls: string[] = [];
-    for (const entries of Object.values(nets)) {
-      if (!entries) continue;
-      for (const addr of entries) {
-        if (addr.family === 'IPv4' && !addr.internal) {
-          urls.push(`http://${addr.address}:${PORT}`);
-        }
-      }
-    }
-    return urls;
-  };
-
   const configuredOrigins = new Set(
-    (
-      process.env.ALLOWED_ORIGINS ||
-      'https://st.laclaveargentina.shop'
-    )
+    (process.env.ALLOWED_ORIGINS || '*')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
@@ -732,6 +831,46 @@ async function startServer(): Promise<void> {
     }
   };
 
+  const sendHealth = (req: Request, res: Response): void => {
+    applyBridgeCors(req, res);
+    res.json({
+      ok: true,
+      service: 'sillytavern-voice',
+      node: process.version,
+      hasGeminiKey: Boolean(getGeminiClient()),
+      hasElevenLabsKey: Boolean(getElevenLabsClient()),
+      hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
+      hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
+      defaultTtsEndpoint: DEFAULT_TTS_ENDPOINT,
+      defaultVoice: process.env.DEFAULT_VOICE?.trim() || 'camila-ar',
+    });
+  };
+
+  app.get('/health', sendHealth);
+  app.get('/api/health', sendHealth);
+
+  app.get('/api/voices', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    res.json({
+      voices: GEMINI_TTS_VOICES,
+      prebuiltVoices: ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir'],
+    });
+  });
+
+  const getLanUrls = (): string[] => {
+    const nets = os.networkInterfaces();
+    const urls: string[] = [];
+    for (const entries of Object.values(nets)) {
+      if (!entries) continue;
+      for (const addr of entries) {
+        if (addr.family === 'IPv4' && !addr.internal) {
+          urls.push(`http://${addr.address}:${PORT}`);
+        }
+      }
+    }
+    return urls;
+  };
+
   const verifyBridgeAuth = (req: Request, res: Response): boolean => {
     const expected =
       process.env.BRIDGE_API_KEY?.trim() || process.env.API_TOKEN?.trim();
@@ -761,6 +900,7 @@ async function startServer(): Promise<void> {
   app.get('/api/config', (_req: Request, res: Response) => {
     res.json({
       hasGeminiKey: Boolean(getGeminiClient()),
+      hasElevenLabsKey: Boolean(getElevenLabsClient()),
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
       defaultTtsEndpoint: DEFAULT_TTS_ENDPOINT,
@@ -836,12 +976,46 @@ async function startServer(): Promise<void> {
       process.env.DEFAULT_VOICE?.trim() ||
       'camila-ar'
     ).trim();
-    const model = (body.model || 'gemini-3.8-flash-lite-tts').trim();
+    const model = (body.model || '').trim();
     const payloadMode = body.payloadMode || 'auto';
+    const isExternalHttpUrl =
+      rawEndpoint.startsWith('http://') || rawEndpoint.startsWith('https://');
+    const useNativeElevenLabs =
+      rawEndpoint.toLowerCase() === 'elevenlabs' ||
+      rawEndpoint.toLowerCase() === 'native-elevenlabs' ||
+      (payloadMode === 'elevenlabs' && !isExternalHttpUrl);
     const useNativeGemini =
-      payloadMode === 'gemini' ||
-      rawEndpoint.toLowerCase() === 'gemini' ||
-      rawEndpoint.toLowerCase() === 'native';
+      !useNativeElevenLabs &&
+      (rawEndpoint.toLowerCase() === 'gemini' ||
+        rawEndpoint.toLowerCase() === 'native' ||
+        (payloadMode === 'gemini' && !isExternalHttpUrl));
+
+    if (useNativeElevenLabs) {
+      const startMs = Date.now();
+      try {
+        const { audioBuffer, mimeType, modelUsed, voiceIdUsed } =
+          await synthesizeElevenLabsSpeech({
+            text,
+            voice,
+            model: model || 'eleven_v4',
+            responseFormat: body.responseFormat || body.response_format || 'mp3',
+            stability: body.stability,
+            similarityBoost: body.similarityBoost,
+            speed: body.speed,
+          });
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('X-TTS-Engine', modelUsed);
+        res.setHeader('X-TTS-Voice-Id', voiceIdUsed);
+        res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
+        res.send(audioBuffer);
+      } catch (err) {
+        console.error('[TTS Error][ElevenLabs]', err);
+        res.status(500).json({
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
 
     if (useNativeGemini) {
       const startMs = Date.now();
@@ -849,18 +1023,16 @@ async function startServer(): Promise<void> {
         const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
           text,
           voice,
-          model,
+          model: model || 'gemini-3.8-flash-lite-tts',
         });
         res.setHeader('Content-Type', 'audio/wav');
         res.setHeader('X-TTS-Engine', modelUsed);
         res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
         res.send(audioBuffer);
       } catch (err) {
-        res.status(502).json({
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Failed to synthesize audio with Gemini TTS.',
+        console.error('[TTS Error][Gemini]', err);
+        res.status(500).json({
+          error: err instanceof Error ? err.message : String(err),
         });
       }
       return;
@@ -946,8 +1118,9 @@ async function startServer(): Promise<void> {
       const contentType = upstream.headers.get('content-type') || '';
       if (!upstream.ok) {
         const errText = await upstream.text();
+        console.error('[TTS Error][Upstream]', upstream.status, errText.slice(0, 500));
         res.status(upstream.status).json({
-          error: `TTS endpoint returned ${upstream.status}: ${errText.slice(0, 350)}`,
+          error: `TTS endpoint returned ${upstream.status}: ${errText.slice(0, 500)}`,
         });
         return;
       }
@@ -970,9 +1143,9 @@ async function startServer(): Promise<void> {
       res.setHeader('X-TTS-Latency-Ms', String(latencyMs));
       res.send(audioBuffer);
     } catch (err) {
-      res.status(502).json({
-        error:
-          err instanceof Error ? err.message : 'Failed to connect to TTS endpoint.',
+      console.error('[TTS Error][Proxy]', err);
+      res.status(500).json({
+        error: err instanceof Error ? err.message : String(err),
       });
     }
   };

@@ -5,6 +5,7 @@
     "": {
       "name": "react-example",
       "dependencies": {
+        "@elevenlabs/elevenlabs-js": "^2.81.0",
         "@google/genai": "^3.6.1",
         "@tailwindcss/vite": "^4.3.3",
         "@vitejs/plugin-react": "^6.1.1",
@@ -30,6 +31,8 @@
     },
   },
   "packages": {
+    "@elevenlabs/elevenlabs-js": ["@elevenlabs/elevenlabs-js@2.81.0", "", { "dependencies": { "ws": "^8.18.3" } }, "sha512-s05MckR/W0Vis7W565V3f5e/1e7CcNSndApAKij3hhDe6bTE7ns0Ka74/Q/LLgLY2cPULUfrXuYI7QgELQ6RTQ=="],
+
     "@emnapi/core": ["@emnapi/core@2.0.0-beta.2", "", { "dependencies": { "@emnapi/wasi-threads": "2.2.0", "tslib": "^2.4.0" } }, "sha512-MzCVoWtcg4Pm2B3je5mMvYMvj3MmBKw+fU7vbsJc9/iT8ip6/eYIHo/Dsm/mr+wsHB6SEyJDuxB09Yy6r/8+4A=="],
 
     "@emnapi/runtime": ["@emnapi/runtime@2.0.0-beta.2", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-JcrSPzPvZuNZvJqPTF9Fw25LbOJ8avzFVlaf2grmH4Cku0oGP47tRgqPZadcfj3YoZMHkFVnCYFbQM8I+i5QEw=="],

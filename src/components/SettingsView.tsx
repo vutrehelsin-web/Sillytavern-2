@@ -121,6 +121,24 @@ export function SettingsView({
                   type="button"
                   onClick={() =>
                     onChangeTtsConfig({
+                      endpointUrl: 'elevenlabs',
+                      requestMode: 'proxy',
+                      payloadMode: 'elevenlabs',
+                      defaultModelId:
+                        ttsConfig.defaultModelId &&
+                        !ttsConfig.defaultModelId.startsWith('gemini-')
+                          ? ttsConfig.defaultModelId
+                          : 'eleven_v4',
+                    })
+                  }
+                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                >
+                  Use Native ElevenLabs SDK
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeTtsConfig({
                       endpointUrl: 'gemini',
                       requestMode: 'proxy',
                       payloadMode: 'gemini',
@@ -581,6 +599,16 @@ export function SettingsView({
                   }`}
                 />
                 <span>GEMINI_API_KEY</span>
+              </div>
+              <div className="flex items-center gap-2 text-slate-300 font-mono-tabular">
+                <CheckCircle2
+                  className={`w-3.5 h-3.5 ${
+                    serverInfo?.hasElevenLabsKey
+                      ? 'text-emerald-400'
+                      : 'text-slate-500'
+                  }`}
+                />
+                <span>ELEVENLABS_API_KEY</span>
               </div>
               <div className="flex items-center gap-2 text-slate-300 font-mono-tabular">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />

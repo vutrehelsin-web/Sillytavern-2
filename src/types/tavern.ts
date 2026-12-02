@@ -75,6 +75,7 @@ export interface ChatModelConfig {
 
 export interface ServerConfigInfo {
   hasGeminiKey: boolean;
+  hasElevenLabsKey?: boolean;
   hasCustomChatKey: boolean;
   hasTtsApiKey: boolean;
   defaultTtsEndpoint: string;

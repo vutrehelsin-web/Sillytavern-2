@@ -30,6 +30,7 @@ export const PRESET_VOICES = [
   { id: '21m00Tcm4TlvDq8ikWAM', label: '21m00Tcm4TlvDq8ikWAM (Rachel ID)' },
   { id: 'pNInz6obpgDQGcFmaJgB', label: 'pNInz6obpgDQGcFmaJgB (Adam ID)' },
   { id: 'EXAVITQu4vr4xnSDxMaL', label: 'EXAVITQu4vr4xnSDxMaL (Bella ID)' },
+  { id: 'JBFqnCBsd6RMkjVDRZzb', label: 'JBFqnCBsd6RMkjVDRZzb (George ID)' },
 ];
 
 export const DEFAULT_USER_PERSONA: UserPersona = {
