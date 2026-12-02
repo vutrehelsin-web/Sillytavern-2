@@ -80,4 +80,5 @@ export interface ServerConfigInfo {
   defaultTtsEndpoint: string;
   defaultCustomBaseUrl: string;
   defaultCustomModel: string;
+  lanUrls?: string[];
 }

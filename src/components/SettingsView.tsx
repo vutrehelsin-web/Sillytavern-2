@@ -112,9 +112,37 @@ export function SettingsView({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Speech Endpoint URL (/v1/audio/speech)
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-medium text-slate-300">
+                Speech Endpoint URL (/v1/audio/speech)
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeTtsConfig({
+                      endpointUrl: 'https://tts-delivery.onrender.com/v1/audio/speech',
+                      requestMode: 'proxy',
+                    })
+                  }
+                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-300 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
+                >
+                  Use Render TTS (tts-delivery)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeTtsConfig({
+                      endpointUrl:
+                        'https://ais-pre-u7l73h3ecm66d62zwylz6x-227764188141.us-east1.run.app/v1/audio/speech',
+                    })
+                  }
+                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-300 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
+                >
+                  Use AI Studio Preview
+                </button>
+              </div>
+            </div>
             <input
               type="url"
               value={ttsConfig.endpointUrl}
@@ -487,24 +515,31 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Render Deployment Blueprint Info */}
+        {/* Render & Classic SillyTavern Port 8000 Info */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Server className="w-4 h-4 text-amber-400" />
-            <span>Render Deployment Configuration (render.yaml included)</span>
+            <span>Port 8000 Browser Launch & Render Deployment</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div className="rounded-lg border border-slate-800 bg-[#0d1117] p-4 space-y-1.5">
-              <div className="font-semibold text-slate-200">Build & Start Commands</div>
+              <div className="font-semibold text-slate-200">
+                Mobile &amp; Port 8000 Connection
+              </div>
               <p className="font-mono-tabular text-slate-400">
-                Build: <span className="text-slate-200">npm install && npm run build</span>
+                Mobile (Render): <span className="text-amber-300">https://your-app.onrender.com</span>
               </p>
               <p className="font-mono-tabular text-slate-400">
-                Start: <span className="text-slate-200">node server.ts</span>
+                Termux (Same Phone): <span className="text-slate-200">http://127.0.0.1:8000</span>
               </p>
+              {serverInfo?.lanUrls && serverInfo.lanUrls.length > 0 && (
+                <p className="font-mono-tabular text-slate-400">
+                  Wi-Fi LAN: <span className="text-slate-200">{serverInfo.lanUrls[0]}</span>
+                </p>
+              )}
               <p className="font-mono-tabular text-slate-400">
-                Health Check: <span className="text-slate-200">/api/health</span>
+                TTS Bridge: <span className="text-slate-200">/v1/audio/speech</span>
               </p>
             </div>
 

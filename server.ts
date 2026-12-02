@@ -1,14 +1,20 @@
 import 'dotenv/config';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 
-const PORT = Number(process.env.PORT) || 3000;
-const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_PROD =
+  process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
+const PORT = process.argv.includes('--port=8000')
+  ? 8000
+  : Number(process.env.PORT) || (IS_PROD ? 8000 : 3000);
 
 const DEFAULT_TTS_ENDPOINT =
   process.env.TTS_ENDPOINT_URL?.trim() ||
@@ -61,7 +67,10 @@ function isPrivateIp(ip: string): boolean {
   return true;
 }
 
-async function validateExternalUrl(rawUrl: string): Promise<URL> {
+async function validateExternalUrl(
+  rawUrl: string,
+  trustedEnvUrl?: string
+): Promise<URL> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -71,6 +80,12 @@ async function validateExternalUrl(rawUrl: string): Promise<URL> {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('Endpoint URL must use http: or https: protocol.');
   }
+
+  // Allow localhost/internal VPS URLs only when explicitly configured by the server admin in .env
+  if (trustedEnvUrl && rawUrl.trim() === trustedEnvUrl.trim()) {
+    return parsed;
+  }
+
   const hostname = parsed.hostname.toLowerCase();
   if (
     hostname === 'localhost' ||
@@ -296,7 +311,10 @@ async function handleCustomChat(
 
   let validatedBase: URL;
   try {
-    validatedBase = await validateExternalUrl(rawBase);
+    validatedBase = await validateExternalUrl(
+      rawBase,
+      process.env.CUSTOM_CHAT_BASE_URL
+    );
   } catch (err) {
     res.status(400).json({
       error: err instanceof Error ? err.message : 'Invalid custom chat endpoint URL.',
@@ -452,6 +470,7 @@ async function postTtsPayload(
     headers,
     body: JSON.stringify(payload),
     redirect: 'manual',
+    signal: AbortSignal.timeout(60000),
   });
 }
 
@@ -472,6 +491,90 @@ async function startServer(): Promise<void> {
     });
   });
 
+  const getLanUrls = (): string[] => {
+    const nets = os.networkInterfaces();
+    const urls: string[] = [];
+    for (const entries of Object.values(nets)) {
+      if (!entries) continue;
+      for (const addr of entries) {
+        if (addr.family === 'IPv4' && !addr.internal) {
+          urls.push(`http://${addr.address}:${PORT}`);
+        }
+      }
+    }
+    return urls;
+  };
+
+  const configuredOrigins = new Set(
+    (
+      process.env.ALLOWED_ORIGINS ||
+      'https://st.laclaveargentina.shop'
+    )
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+
+  const isAllowedBridgeCorsOrigin = (origin: string | undefined): boolean => {
+    if (!origin) return false;
+    if (
+      origin === 'http://127.0.0.1:8000' ||
+      origin === 'http://localhost:8000' ||
+      configuredOrigins.has(origin)
+    ) {
+      return true;
+    }
+    try {
+      const u = new URL(origin);
+      return (
+        u.protocol === 'http:' &&
+        u.port === '8000' &&
+        net.isIPv4(u.hostname) &&
+        isPrivateIp(u.hostname)
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const applyBridgeCors = (req: Request, res: Response): void => {
+    const origin = req.headers.origin;
+    if (isAllowedBridgeCorsOrigin(origin) && origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, x-api-key'
+      );
+      res.setHeader('Vary', 'Origin');
+    }
+  };
+
+  const verifyBridgeAuth = (req: Request, res: Response): boolean => {
+    const expected = process.env.BRIDGE_API_KEY?.trim();
+    if (!expected) return true;
+    const authHeader = req.headers.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const apiKeyHeader =
+      typeof req.headers['x-api-key'] === 'string'
+        ? req.headers['x-api-key'].trim()
+        : '';
+    const provided = bearer || apiKeyHeader;
+    if (!provided) {
+      res.status(401).json({ error: 'Unauthorized: Missing API key.' });
+      return false;
+    }
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(401).json({ error: 'Unauthorized: Invalid API key.' });
+      return false;
+    }
+    return true;
+  };
+
   app.get('/api/config', (_req: Request, res: Response) => {
     res.json({
       hasGeminiKey: Boolean(getGeminiClient()),
@@ -480,6 +583,7 @@ async function startServer(): Promise<void> {
       defaultTtsEndpoint: DEFAULT_TTS_ENDPOINT,
       defaultCustomBaseUrl: process.env.CUSTOM_CHAT_BASE_URL?.trim() || '',
       defaultCustomModel: process.env.CUSTOM_CHAT_MODEL?.trim() || '',
+      lanUrls: getLanUrls(),
     });
   });
 
@@ -512,20 +616,28 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/tts', async (req: Request, res: Response) => {
+  const handleTtsProxy = async (req: Request, res: Response): Promise<void> => {
+    applyBridgeCors(req, res);
+    if (req.path.startsWith('/v1/') && !verifyBridgeAuth(req, res)) {
+      return;
+    }
+
     const body = (req.body || {}) as {
       endpointUrl?: string;
       text?: string;
+      input?: string;
       voice?: string;
       model?: string;
       speed?: number;
       stability?: number;
       similarityBoost?: number;
       responseFormat?: string;
+      response_format?: string;
       payloadMode?: 'auto' | 'openai' | 'elevenlabs';
     };
 
-    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    const rawText = typeof body.text === 'string' ? body.text : body.input;
+    const text = typeof rawText === 'string' ? rawText.trim() : '';
     if (!text) {
       res.status(400).json({ error: 'Text is required for speech synthesis.' });
       return;
@@ -538,7 +650,10 @@ async function startServer(): Promise<void> {
     const rawEndpoint = body.endpointUrl?.trim() || DEFAULT_TTS_ENDPOINT;
     let validatedUrl: URL;
     try {
-      validatedUrl = await validateExternalUrl(rawEndpoint);
+      validatedUrl = await validateExternalUrl(
+        rawEndpoint,
+        process.env.TTS_ENDPOINT_URL
+      );
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Invalid TTS endpoint URL.',
@@ -556,7 +671,7 @@ async function startServer(): Promise<void> {
       typeof body.similarityBoost === 'number'
         ? Math.min(1, Math.max(0, body.similarityBoost))
         : 0.78;
-    const responseFormat = body.responseFormat || 'mp3';
+    const responseFormat = body.responseFormat || body.response_format || 'mp3';
     const payloadMode = body.payloadMode || 'auto';
     const ttsApiKey = process.env.TTS_API_KEY?.trim() || '';
 
@@ -645,6 +760,172 @@ async function startServer(): Promise<void> {
           err instanceof Error ? err.message : 'Failed to connect to TTS endpoint.',
       });
     }
+  };
+
+  app.post('/api/tts', handleTtsProxy);
+  app.post('/v1/audio/speech', handleTtsProxy);
+
+  app.options('/v1/audio/speech', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    res.sendStatus(204);
+  });
+
+  app.options('/v1/chat/completions', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    res.sendStatus(204);
+  });
+
+  app.options('/v1/models', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    res.sendStatus(204);
+  });
+
+  app.get('/v1/models', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    if (!verifyBridgeAuth(req, res)) return;
+    res.json({
+      object: 'list',
+      data: [
+        { id: 'gemini-4-hydrogen', object: 'model', owned_by: 'google' },
+        { id: 'gemini-3.1-flash-lite', object: 'model', owned_by: 'google' },
+        ...(process.env.CUSTOM_CHAT_MODEL?.trim()
+          ? [
+              {
+                id: process.env.CUSTOM_CHAT_MODEL.trim(),
+                object: 'model',
+                owned_by: 'custom',
+              },
+            ]
+          : []),
+      ],
+    });
+  });
+
+  // OpenAI-compatible bridge for external SillyTavern & cami-videochat.html
+  app.post('/v1/chat/completions', async (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    if (!verifyBridgeAuth(req, res)) return;
+
+    const body = (req.body || {}) as {
+      model?: string;
+      stream?: boolean;
+      messages?: Array<{ role?: string; content?: string }>;
+    };
+
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const systemParts: string[] = [];
+    const chatTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+
+    for (const m of rawMessages) {
+      if (!m || typeof m.content !== 'string' || !m.content.trim()) continue;
+      if (m.role === 'system') {
+        systemParts.push(m.content.trim());
+      } else if (m.role === 'assistant' || m.role === 'user') {
+        chatTurns.push({ role: m.role, content: m.content });
+      }
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: { message: 'GEMINI_API_KEY is not configured on the server.' },
+      });
+      return;
+    }
+
+    const allowedModels = new Set(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+    const selectedModel =
+      body.model && allowedModels.has(body.model)
+        ? body.model
+        : 'gemini-4-hydrogen';
+
+    const contents = chatTurns.map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    }));
+
+    if (contents.length === 0) {
+      contents.push({ role: 'user', parts: [{ text: 'Hello' }] });
+    }
+
+    const systemInstruction = systemParts.join('\n\n') || undefined;
+
+    if (body.stream) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      const id = `chatcmpl-${Date.now().toString(36)}`;
+      try {
+        const stream = await ai.models.generateContentStream({
+          model: selectedModel,
+          contents,
+          config: systemInstruction ? { systemInstruction } : undefined,
+        });
+        for await (const chunk of stream) {
+          if (chunk.text) {
+            res.write(
+              `data: ${JSON.stringify({
+                id,
+                object: 'chat.completion.chunk',
+                created: Math.floor(Date.now() / 1000),
+                model: selectedModel,
+                choices: [{ index: 0, delta: { content: chunk.text }, finish_reason: null }],
+              })}\n\n`
+            );
+          }
+        }
+        res.write(
+          `data: ${JSON.stringify({
+            id,
+            object: 'chat.completion.chunk',
+            created: Math.floor(Date.now() / 1000),
+            model: selectedModel,
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          })}\n\n`
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      } catch (err) {
+        res.write(
+          `data: ${JSON.stringify({
+            error: {
+              message:
+                err instanceof Error ? err.message : 'Chat completion failed.',
+            },
+          })}\n\n`
+        );
+        res.end();
+      }
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: selectedModel,
+        contents,
+        config: systemInstruction ? { systemInstruction } : undefined,
+      });
+      res.json({
+        id: `chatcmpl-${Date.now().toString(36)}`,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: selectedModel,
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: response.text || '' },
+            finish_reason: 'stop',
+          },
+        ],
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: {
+          message:
+            err instanceof Error ? err.message : 'Chat completion failed.',
+        },
+      });
+    }
   });
 
   if (!IS_PROD) {
@@ -668,7 +949,36 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SillyTavern Voice server listening on http://0.0.0.0:${PORT}`);
+    const localUrl = `http://127.0.0.1:${PORT}`;
+    console.log(`SillyTavern Voice listening on ${localUrl}`);
+
+    const shouldOpen =
+      process.argv.includes('--open') || process.env.OPEN_BROWSER === 'true';
+    if (shouldOpen) {
+      try {
+        if (process.platform === 'win32') {
+          spawn('cmd', ['/c', 'start', '', localUrl], {
+            detached: true,
+            stdio: 'ignore',
+            shell: false,
+          }).unref();
+        } else if (process.platform === 'darwin') {
+          spawn('open', [localUrl], {
+            detached: true,
+            stdio: 'ignore',
+            shell: false,
+          }).unref();
+        } else {
+          spawn('xdg-open', [localUrl], {
+            detached: true,
+            stdio: 'ignore',
+            shell: false,
+          }).unref();
+        }
+      } catch {
+        // Ignore browser launch errors in headless environments
+      }
+    }
   });
 }
 

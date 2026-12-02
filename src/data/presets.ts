@@ -10,6 +10,13 @@ export const DEFAULT_TTS_ENDPOINT =
   'https://ais-pre-u7l73h3ecm66d62zwylz6x-227764188141.us-east1.run.app/v1/audio/speech';
 
 export const PRESET_VOICES = [
+  { id: 'valentina-ar', label: 'valentina-ar — Valentina Gómez (Buenos Aires)' },
+  { id: 'camila-ar', label: 'camila-ar — Camila Pereyra (Argentina)' },
+  { id: 'lucia-ar', label: 'lucia-ar — Lucía Ferreyra (Argentina)' },
+  { id: 'sofia-ar', label: 'sofia-ar — Sofía Benítez (Argentina)' },
+  { id: 'julieta-misiones-ar', label: 'julieta-misiones-ar — Julieta Acosta (Misiones)' },
+  { id: 'clone-qa-palermo', label: 'clone-qa-palermo — Agustina (Palermo)' },
+  { id: 'clone-qa-ivr', label: 'clone-qa-ivr — Micaela (IVR)' },
   { id: 'Rachel', label: 'Rachel — Calm, narrative female' },
   { id: 'Bella', label: 'Bella — Warm, expressive female' },
   { id: 'Elli', label: 'Elli — Crisp, youthful female' },

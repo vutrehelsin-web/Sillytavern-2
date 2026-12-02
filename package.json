@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
-    "start": "node server.ts",
+    "start": "node server.ts --port=8000 --prod",
+    "sillytavern": "vite build && node server.ts --port=8000 --prod --open",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

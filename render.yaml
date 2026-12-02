@@ -9,6 +9,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: PORT
+        value: "8000"
       - key: NODE_VERSION
         value: 22.23.5
       - key: GEMINI_API_KEY
@@ -22,4 +24,8 @@ services:
       - key: CUSTOM_CHAT_MODEL
         sync: false
       - key: CUSTOM_CHAT_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: https://st.laclaveargentina.shop
+      - key: BRIDGE_API_KEY
         sync: false

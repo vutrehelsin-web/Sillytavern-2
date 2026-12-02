@@ -624,10 +624,10 @@ export default function App() {
   ];
 
   return (
-    <div className="h-screen flex flex-col bg-[#0d1117] text-slate-100 overflow-hidden">
+    <div className="h-dvh flex flex-col bg-[#0d1117] text-slate-100 overflow-hidden">
       {/* 3-Zone Top Bar */}
-      <header className="shrink-0 h-14 flex items-center justify-between gap-8 px-5 border-b border-slate-800/90 bg-[#11161f]">
-        <div className="flex items-center gap-3 shrink-0">
+      <header className="shrink-0 h-14 flex items-center justify-between gap-3 md:gap-8 px-3 sm:px-5 border-b border-slate-800/90 bg-[#11161f]">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
@@ -636,14 +636,14 @@ export default function App() {
           >
             {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
-          <span className="font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
+          <span className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
             SillyTavern Voice
           </span>
         </div>
 
         <nav
           aria-label="Workspace views"
-          className="flex items-center gap-6 overflow-x-auto"
+          className="flex items-center gap-4 sm:gap-6 overflow-x-auto"
         >
           {navItems.map((item) => {
             const active = activeTab === item.id;
@@ -652,7 +652,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`relative py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`relative py-4 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'text-amber-400'
                     : 'text-slate-400 hover:text-slate-100'
@@ -685,7 +685,7 @@ export default function App() {
         <aside
           className={`${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-          } fixed lg:static inset-y-14 left-0 z-30 w-[272px] shrink-0 bg-[#11161f] border-r border-slate-800/90 flex flex-col transition-transform duration-200`}
+          } fixed lg:static top-14 bottom-0 lg:inset-y-0 left-0 z-30 w-[272px] shrink-0 bg-[#11161f] border-r border-slate-800/90 flex flex-col transition-transform duration-200`}
         >
           <div className="p-3.5 border-b border-slate-800/80">
             <div className="relative">
