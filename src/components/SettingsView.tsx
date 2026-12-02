@@ -134,6 +134,19 @@ export function SettingsView({
                   type="button"
                   onClick={() =>
                     onChangeTtsConfig({
+                      endpointUrl: 'https://diliveryplusmaster.onrender.com/v1/audio/speech',
+                      requestMode: 'proxy',
+                      payloadMode: 'auto',
+                    })
+                  }
+                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-300 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
+                >
+                  Use DeliveryPlusMaster (Render)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeTtsConfig({
                       endpointUrl: 'https://tts-delivery.onrender.com/v1/audio/speech',
                       requestMode: 'proxy',
                       payloadMode: 'auto',

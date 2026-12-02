@@ -638,7 +638,7 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  const sendHealth = (_req: Request, res: Response): void => {
     res.json({
       ok: true,
       service: 'sillytavern-voice',
@@ -648,7 +648,10 @@ async function startServer(): Promise<void> {
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
       defaultTtsEndpoint: DEFAULT_TTS_ENDPOINT,
     });
-  });
+  };
+
+  app.get('/health', sendHealth);
+  app.get('/api/health', sendHealth);
 
   app.get('/api/voices', (_req: Request, res: Response) => {
     res.json({
@@ -684,6 +687,7 @@ async function startServer(): Promise<void> {
   const isAllowedBridgeCorsOrigin = (origin: string | undefined): boolean => {
     if (!origin) return false;
     if (
+      configuredOrigins.has('*') ||
       origin === 'http://127.0.0.1:8000' ||
       origin === 'http://localhost:8000' ||
       configuredOrigins.has(origin)
@@ -705,6 +709,17 @@ async function startServer(): Promise<void> {
 
   const applyBridgeCors = (req: Request, res: Response): void => {
     const origin = req.headers.origin;
+    if (configuredOrigins.has('*')) {
+      res.setHeader('Access-Control-Allow-Origin', origin || '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, x-api-key'
+      );
+      res.setHeader('Access-Control-Expose-Headers', '*');
+      res.setHeader('Vary', 'Origin');
+      return;
+    }
     if (isAllowedBridgeCorsOrigin(origin) && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -712,12 +727,14 @@ async function startServer(): Promise<void> {
         'Access-Control-Allow-Headers',
         'Content-Type, Authorization, x-api-key'
       );
+      res.setHeader('Access-Control-Expose-Headers', '*');
       res.setHeader('Vary', 'Origin');
     }
   };
 
   const verifyBridgeAuth = (req: Request, res: Response): boolean => {
-    const expected = process.env.BRIDGE_API_KEY?.trim();
+    const expected =
+      process.env.BRIDGE_API_KEY?.trim() || process.env.API_TOKEN?.trim();
     if (!expected) return true;
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ')
@@ -814,7 +831,11 @@ async function startServer(): Promise<void> {
     }
 
     const rawEndpoint = body.endpointUrl?.trim() || DEFAULT_TTS_ENDPOINT;
-    const voice = (body.voice || 'camila-ar').trim();
+    const voice = (
+      body.voice ||
+      process.env.DEFAULT_VOICE?.trim() ||
+      'camila-ar'
+    ).trim();
     const model = (body.model || 'gemini-3.8-flash-lite-tts').trim();
     const payloadMode = body.payloadMode || 'auto';
     const useNativeGemini =
@@ -958,6 +979,11 @@ async function startServer(): Promise<void> {
 
   app.post('/api/tts', handleTtsProxy);
   app.post('/v1/audio/speech', handleTtsProxy);
+
+  app.options('/api/tts', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    res.sendStatus(204);
+  });
 
   app.options('/v1/audio/speech', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
