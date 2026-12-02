@@ -56,7 +56,7 @@ export function SettingsView({
       });
       setTestResult({
         ok: true,
-        message: `Synthesized ${(result.bytes / 1024).toFixed(1)} KB (${result.mimeType}) in ${result.latencyMs} ms`,
+        message: `Synthesized ${(result.bytes / 1024).toFixed(1)} KB (${result.mimeType}) in ${result.latencyMs} ms${result.warning ? ` · ${result.warning}` : ''}`,
         audioUrl: result.blobUrl,
       });
       const audio = new Audio(result.blobUrl);

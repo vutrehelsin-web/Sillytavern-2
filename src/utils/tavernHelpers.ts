@@ -85,6 +85,7 @@ export interface TtsSynthesisResult {
   mimeType: string;
   latencyMs: number;
   bytes: number;
+  warning?: string;
 }
 
 export async function synthesizeSpeechAudio(params: {
@@ -186,6 +187,7 @@ export async function synthesizeSpeechAudio(params: {
 
   const blob = await res.blob();
   const headerLatency = Number(res.headers.get('x-tts-latency-ms'));
+  const warning = res.headers.get('x-tts-warning') || undefined;
   return {
     blobUrl: URL.createObjectURL(blob),
     mimeType: blob.type || res.headers.get('content-type') || 'audio/wav',
@@ -193,6 +195,7 @@ export async function synthesizeSpeechAudio(params: {
       ? headerLatency
       : Math.round(performance.now() - startedAt),
     bytes: blob.size,
+    warning,
   };
 }
 
