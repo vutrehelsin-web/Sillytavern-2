@@ -17,8 +17,167 @@ const PORT = process.argv.includes('--port=8000')
   : Number(process.env.PORT) || (IS_PROD ? 8000 : 3000);
 
 const DEFAULT_TTS_ENDPOINT =
-  process.env.TTS_ENDPOINT_URL?.trim() ||
-  'https://ais-pre-u7l73h3ecm66d62zwylz6x-227764188141.us-east1.run.app/v1/audio/speech';
+  process.env.TTS_ENDPOINT_URL?.trim() || 'gemini';
+
+interface GeminiVoiceProfile {
+  id: string;
+  name: string;
+  region: string;
+  baseVoice: 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
+  style: string;
+}
+
+const GEMINI_TTS_VOICES: GeminiVoiceProfile[] = [
+  {
+    id: 'valentina-ar',
+    name: 'Valentina Gómez',
+    region: 'Buenos Aires (Rioplatense)',
+    baseVoice: 'Kore',
+    style:
+      'Warm, empathetic 28-year-old Argentine woman from Buenos Aires. Natural porteña cadence, reassuring smile in voice, crisp articulation.',
+  },
+  {
+    id: 'camila-ar',
+    name: 'Camila Pereyra',
+    region: 'Buenos Aires (Rioplatense)',
+    baseVoice: 'Zephyr',
+    style:
+      'Composed, articulate 32-year-old Argentine woman from Buenos Aires. Natural Rioplatense voseo, warm expressive tone, balanced breath control.',
+  },
+  {
+    id: 'lucia-ar',
+    name: 'Lucía Ferreyra',
+    region: 'Córdoba',
+    baseVoice: 'Zephyr',
+    style:
+      'Bright, engaging 26-year-old Argentine woman with gentle Cordobesa melodic intonation. Upbeat, natural conversational delivery.',
+  },
+  {
+    id: 'sofia-ar',
+    name: 'Sofía Benítez',
+    region: 'Rosario',
+    baseVoice: 'Kore',
+    style:
+      'Patient, structured 34-year-old Argentine woman from Rosario. Measured pauses and warm clarity.',
+  },
+  {
+    id: 'julieta-misiones-ar',
+    name: 'Julieta Acosta',
+    region: 'Posadas (Misiones)',
+    baseVoice: 'Kore',
+    style:
+      'Warm, calm 27-year-old Argentine woman from Posadas, Misiones. Soft melodic NEA Litoral inflection, gentle approachable cadence.',
+  },
+  {
+    id: 'clone-qa-palermo',
+    name: 'Agustina (Palermo)',
+    region: 'Buenos Aires (Rioplatense)',
+    baseVoice: 'Kore',
+    style:
+      'Soft-spoken 30-year-old woman from Palermo, Buenos Aires. Intimate microphone proximity, calm Rioplatense voseo.',
+  },
+  {
+    id: 'clone-qa-ivr',
+    name: 'Micaela (Locución)',
+    region: 'Buenos Aires (Rioplatense)',
+    baseVoice: 'Zephyr',
+    style:
+      'Clear Argentine voice actor with neutral-warm tone, crisp enunciation, and studio clarity.',
+  },
+];
+
+const GEMINI_PREBUILT_ALIASES: Record<string, GeminiVoiceProfile['baseVoice']> = {
+  kore: 'Kore',
+  zephyr: 'Zephyr',
+  puck: 'Puck',
+  charon: 'Charon',
+  fenrir: 'Fenrir',
+  rachel: 'Kore',
+  valeria: 'Kore',
+  bella: 'Zephyr',
+  barbie: 'Zephyr',
+  elli: 'Zephyr',
+  adam: 'Charon',
+  antoni: 'Puck',
+  josh: 'Fenrir',
+};
+
+function resolveGeminiVoice(rawVoice: string): {
+  voiceName: GeminiVoiceProfile['baseVoice'];
+  style: string;
+} {
+  const normalized = rawVoice.trim().toLowerCase();
+  const profile = GEMINI_TTS_VOICES.find(
+    (v) => v.id.toLowerCase() === normalized || v.name.toLowerCase() === normalized
+  );
+  if (profile) {
+    return { voiceName: profile.baseVoice, style: profile.style };
+  }
+  const alias = GEMINI_PREBUILT_ALIASES[normalized];
+  if (alias) {
+    return {
+      voiceName: alias,
+      style:
+        'Natural, expressive, emotionally grounded voice matching the language and tone of the text.',
+    };
+  }
+  return {
+    voiceName: 'Zephyr',
+    style:
+      'Warm, natural Argentine Rioplatense woman speaking expressively in the language of the text.',
+  };
+}
+
+async function synthesizeGeminiSpeech(params: {
+  text: string;
+  voice: string;
+  model: string;
+}): Promise<{ audioBuffer: Buffer; modelUsed: string }> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error(
+      'GEMINI_API_KEY is not configured on the server for Native Gemini TTS.'
+    );
+  }
+  const modelUsed =
+    params.model === 'gemini-3.8-flash-tts'
+      ? 'gemini-3.8-flash-tts'
+      : 'gemini-3.8-flash-lite-tts';
+  const { voiceName, style } = resolveGeminiVoice(params.voice);
+
+  const response = await ai.models.generateContent({
+    model: modelUsed,
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: params.text,
+            speechMetadata: { style },
+          },
+        ],
+      },
+    ],
+    config: {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: { voiceName },
+        },
+      },
+    },
+  });
+
+  const base64Audio =
+    response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+  if (!base64Audio) {
+    throw new Error('Gemini TTS returned no audio data.');
+  }
+  return {
+    audioBuffer: Buffer.from(base64Audio, 'base64'),
+    modelUsed,
+  };
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -491,6 +650,13 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.get('/api/voices', (_req: Request, res: Response) => {
+    res.json({
+      voices: GEMINI_TTS_VOICES,
+      prebuiltVoices: ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir'],
+    });
+  });
+
   const getLanUrls = (): string[] => {
     const nets = os.networkInterfaces();
     const urls: string[] = [];
@@ -633,7 +799,7 @@ async function startServer(): Promise<void> {
       similarityBoost?: number;
       responseFormat?: string;
       response_format?: string;
-      payloadMode?: 'auto' | 'openai' | 'elevenlabs';
+      payloadMode?: 'auto' | 'openai' | 'elevenlabs' | 'gemini';
     };
 
     const rawText = typeof body.text === 'string' ? body.text : body.input;
@@ -648,6 +814,37 @@ async function startServer(): Promise<void> {
     }
 
     const rawEndpoint = body.endpointUrl?.trim() || DEFAULT_TTS_ENDPOINT;
+    const voice = (body.voice || 'camila-ar').trim();
+    const model = (body.model || 'gemini-3.8-flash-lite-tts').trim();
+    const payloadMode = body.payloadMode || 'auto';
+    const useNativeGemini =
+      payloadMode === 'gemini' ||
+      rawEndpoint.toLowerCase() === 'gemini' ||
+      rawEndpoint.toLowerCase() === 'native';
+
+    if (useNativeGemini) {
+      const startMs = Date.now();
+      try {
+        const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
+          text,
+          voice,
+          model,
+        });
+        res.setHeader('Content-Type', 'audio/wav');
+        res.setHeader('X-TTS-Engine', modelUsed);
+        res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
+        res.send(audioBuffer);
+      } catch (err) {
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to synthesize audio with Gemini TTS.',
+        });
+      }
+      return;
+    }
+
     let validatedUrl: URL;
     try {
       validatedUrl = await validateExternalUrl(
@@ -661,8 +858,6 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const voice = (body.voice || 'Rachel').trim();
-    const model = (body.model || 'eleven_multilingual_v2').trim();
     const speed =
       typeof body.speed === 'number' ? Math.min(2, Math.max(0.5, body.speed)) : 1.0;
     const stability =
@@ -672,7 +867,6 @@ async function startServer(): Promise<void> {
         ? Math.min(1, Math.max(0, body.similarityBoost))
         : 0.78;
     const responseFormat = body.responseFormat || body.response_format || 'mp3';
-    const payloadMode = body.payloadMode || 'auto';
     const ttsApiKey = process.env.TTS_API_KEY?.trim() || '';
 
     const openAiPayload = {

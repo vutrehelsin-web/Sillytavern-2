@@ -188,7 +188,7 @@ export async function synthesizeSpeechAudio(params: {
   const headerLatency = Number(res.headers.get('x-tts-latency-ms'));
   return {
     blobUrl: URL.createObjectURL(blob),
-    mimeType: blob.type || 'audio/mpeg',
+    mimeType: blob.type || res.headers.get('content-type') || 'audio/wav',
     latencyMs: Number.isFinite(headerLatency) && headerLatency > 0
       ? headerLatency
       : Math.round(performance.now() - startedAt),

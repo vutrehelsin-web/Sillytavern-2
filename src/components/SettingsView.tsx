@@ -121,8 +121,22 @@ export function SettingsView({
                   type="button"
                   onClick={() =>
                     onChangeTtsConfig({
+                      endpointUrl: 'gemini',
+                      requestMode: 'proxy',
+                      payloadMode: 'gemini',
+                    })
+                  }
+                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                >
+                  Use Native Gemini TTS (Built-in)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeTtsConfig({
                       endpointUrl: 'https://tts-delivery.onrender.com/v1/audio/speech',
                       requestMode: 'proxy',
+                      payloadMode: 'auto',
                     })
                   }
                   className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-300 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
@@ -144,7 +158,7 @@ export function SettingsView({
               </div>
             </div>
             <input
-              type="url"
+              type="text"
               value={ttsConfig.endpointUrl}
               onChange={(e) =>
                 onChangeTtsConfig({ endpointUrl: e.target.value })
@@ -184,12 +198,14 @@ export function SettingsView({
                     payloadMode: e.target.value as
                       | 'auto'
                       | 'openai'
-                      | 'elevenlabs',
+                      | 'elevenlabs'
+                      | 'gemini',
                   })
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               >
                 <option value="auto">Auto (/v1/audio/speech + fallback)</option>
+                <option value="gemini">Native Gemini TTS (gemini-3.8-flash-lite-tts)</option>
                 <option value="openai">OpenAI Compatible (input, voice, model)</option>
                 <option value="elevenlabs">ElevenLabs Native (text, model_id)</option>
               </select>

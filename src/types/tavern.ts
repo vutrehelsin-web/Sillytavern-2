@@ -1,6 +1,6 @@
 export type ChatProvider = 'gemini' | 'custom';
 
-export type TtsPayloadMode = 'auto' | 'openai' | 'elevenlabs';
+export type TtsPayloadMode = 'auto' | 'openai' | 'elevenlabs' | 'gemini';
 
 export type TtsTextFilter = 'all' | 'dialogue_only' | 'strip_asterisks';
 

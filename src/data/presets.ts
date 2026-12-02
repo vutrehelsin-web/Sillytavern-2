@@ -6,8 +6,7 @@ import type {
   UserPersona,
 } from '../types/tavern';
 
-export const DEFAULT_TTS_ENDPOINT =
-  'https://ais-pre-u7l73h3ecm66d62zwylz6x-227764188141.us-east1.run.app/v1/audio/speech';
+export const DEFAULT_TTS_ENDPOINT = 'gemini';
 
 export const PRESET_VOICES = [
   { id: 'valentina-ar', label: 'valentina-ar — Valentina Gómez (Buenos Aires)' },
@@ -17,6 +16,11 @@ export const PRESET_VOICES = [
   { id: 'julieta-misiones-ar', label: 'julieta-misiones-ar — Julieta Acosta (Misiones)' },
   { id: 'clone-qa-palermo', label: 'clone-qa-palermo — Agustina (Palermo)' },
   { id: 'clone-qa-ivr', label: 'clone-qa-ivr — Micaela (IVR)' },
+  { id: 'Kore', label: 'Kore — Gemini Prebuilt (Warm female)' },
+  { id: 'Zephyr', label: 'Zephyr — Gemini Prebuilt (Expressive female)' },
+  { id: 'Puck', label: 'Puck — Gemini Prebuilt (Conversational)' },
+  { id: 'Charon', label: 'Charon — Gemini Prebuilt (Deep male)' },
+  { id: 'Fenrir', label: 'Fenrir — Gemini Prebuilt (Resonant male)' },
   { id: 'Rachel', label: 'Rachel — Calm, narrative female' },
   { id: 'Bella', label: 'Bella — Warm, expressive female' },
   { id: 'Elli', label: 'Elli — Crisp, youthful female' },
