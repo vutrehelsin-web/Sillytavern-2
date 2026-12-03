@@ -18,11 +18,21 @@ const PORT = process.argv.includes('--port=8000')
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
+const AVATARS_DIR = path.resolve(DATA_DIR, 'avatars');
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
 const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
 
 function ensureDataDirs(): void {
   fs.mkdirSync(VOICES_DIR, { recursive: true });
+  fs.mkdirSync(AVATARS_DIR, { recursive: true });
+}
+
+function sanitizeAvatarFilename(raw: string): string {
+  const extMatch = path.basename(raw.trim()).match(/\.(png|jpe?g|webp|gif)$/i);
+  const ext = extMatch ? extMatch[0].toLowerCase().replace('jpeg', 'jpg') : '.png';
+  const base = path.basename(raw.trim()).replace(/\.(png|jpe?g|webp|gif)$/i, '');
+  const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return `${clean || 'avatar'}-${Date.now().toString(36)}${ext}`;
 }
 
 function sanitizeWavFilename(raw: string): string {
@@ -1254,6 +1264,64 @@ async function startServer(): Promise<void> {
       fs.unlinkSync(fullPath);
     }
     res.json({ ok: true });
+  });
+
+  // Persistent avatar image uploads
+  app.post('/api/avatars/upload', (req: Request, res: Response) => {
+    try {
+      ensureDataDirs();
+      const body = (req.body || {}) as { filename?: string; base64?: string };
+      if (!body.base64 || typeof body.base64 !== 'string') {
+        res.status(400).json({ error: 'Falta el contenido de la imagen.' });
+        return;
+      }
+      const cleanedBase64 = body.base64.replace(/^data:[^;]+;base64,/, '').trim();
+      const buf = Buffer.from(cleanedBase64, 'base64');
+      if (buf.length < 50) {
+        res.status(400).json({ error: 'La imagen está vacía o dañada.' });
+        return;
+      }
+      if (buf.length > 10 * 1024 * 1024) {
+        res.status(400).json({ error: 'La imagen supera el límite de 10 MB.' });
+        return;
+      }
+
+      const filename = sanitizeAvatarFilename(body.filename || 'avatar.png');
+      const fullPath = path.join(AVATARS_DIR, filename);
+      fs.writeFileSync(fullPath, buf);
+
+      res.json({
+        filename,
+        url: `/api/avatars/file/${encodeURIComponent(filename)}`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Error al guardar la imagen.',
+      });
+    }
+  });
+
+  app.get('/api/avatars/file/:filename', (req: Request, res: Response) => {
+    const rawName = path.basename((req.params.filename || '').trim());
+    if (!/^[a-z0-9_-]+\.(png|jpe?g|webp|gif)$/i.test(rawName)) {
+      res.status(400).json({ error: 'Nombre de imagen inválido.' });
+      return;
+    }
+    const fullPath = path.join(AVATARS_DIR, rawName);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Imagen no encontrada.' });
+      return;
+    }
+    const lower = rawName.toLowerCase();
+    const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+      ? 'image/jpeg'
+      : lower.endsWith('.webp')
+        ? 'image/webp'
+        : lower.endsWith('.gif')
+          ? 'image/gif'
+          : 'image/png';
+    res.setHeader('Content-Type', mime);
+    res.sendFile(fullPath);
   });
 
   app.get('/api/voices', (req: Request, res: Response) => {

@@ -14,6 +14,7 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   CharacterCard,
@@ -102,6 +103,7 @@ export function ChatView({
   const [input, setInput] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
+  const [showPortraitModal, setShowPortraitModal] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -136,13 +138,23 @@ export function ChatView({
     <div className="flex flex-col h-full min-h-0 bg-[#0d1117]">
       {/* Character Context Strip */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-4 px-6 py-3.5 border-b border-slate-800/80 bg-[#121821]">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <Avatar src={character.avatar} name={character.name} size="md" />
+        <div className="flex items-center gap-4 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowPortraitModal(true)}
+            className="group relative shrink-0 rounded-xl overflow-hidden cursor-pointer"
+            title="Ver imagen grande o editar foto de perfil"
+          >
+            <Avatar src={character.avatar} name={character.name} size="xl" />
+            <span className="absolute inset-x-0 bottom-0 bg-black/65 py-0.5 text-[10px] font-medium text-slate-100 opacity-0 group-hover:opacity-100 transition-opacity text-center">
+              Ampliar / Editar
+            </span>
+          </button>
           <div className="min-w-0">
-            <h1 className="font-display text-base font-semibold text-slate-100 truncate">
+            <h1 className="font-display text-lg font-semibold text-slate-100 truncate">
               {character.name}
             </h1>
-            <p className="text-xs text-slate-400 truncate flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <p className="text-xs text-slate-400 truncate flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
               <span>Mundo: {linkedWorld ? linkedWorld.name : 'Sin mundo asignado'}</span>
               <span aria-hidden="true">·</span>
               <span>Usuario: {userPersona.name}</span>
@@ -276,11 +288,22 @@ export function ChatView({
                 }`}
               >
                 <div className="flex items-start gap-4">
-                  <Avatar
-                    src={isAssistant ? character.avatar : userPersona.avatar}
-                    name={isAssistant ? character.name : userPersona.name}
-                    size="md"
-                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isAssistant
+                        ? setShowPortraitModal(true)
+                        : onGoToCharacterEdit()
+                    }
+                    className="shrink-0 rounded-xl cursor-pointer hover:opacity-90 transition-opacity"
+                    title={isAssistant ? 'Ver o editar foto' : 'Editar foto de usuario'}
+                  >
+                    <Avatar
+                      src={isAssistant ? character.avatar : userPersona.avatar}
+                      name={isAssistant ? character.name : userPersona.name}
+                      size="lg"
+                    />
+                  </button>
 
                   <div className="flex-1 min-w-0">
                     {/* Message Header */}
@@ -624,6 +647,56 @@ export function ChatView({
           </div>
         </div>
       </div>
+
+      {showPortraitModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowPortraitModal(false)}
+        >
+          <div
+            className="relative max-w-sm w-full rounded-2xl border border-slate-700/80 bg-[#131922] p-5 flex flex-col items-center gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setShowPortraitModal(false)}
+              className="absolute top-3 right-3 p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+              aria-label="Cerrar vista"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <Avatar
+              src={character.avatar}
+              name={character.name}
+              size="2xl"
+              className="!w-64 !h-64 sm:!w-72 sm:!h-72 text-5xl"
+            />
+
+            <div className="text-center">
+              <div className="font-display text-lg font-semibold text-slate-100">
+                {character.name}
+              </div>
+              {linkedWorld && (
+                <div className="text-xs text-slate-400 mt-0.5">
+                  {linkedWorld.name}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowPortraitModal(false);
+                onGoToCharacterEdit();
+              }}
+              className="w-full px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+            >
+              Cambiar foto de perfil
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

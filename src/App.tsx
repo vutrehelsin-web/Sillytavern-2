@@ -983,7 +983,7 @@ export default function App() {
           </div>
 
           <div className="p-3.5 border-t border-slate-800/80 flex items-center gap-3">
-            <Avatar src={userPersona.avatar} name={userPersona.name} size="sm" />
+            <Avatar src={userPersona.avatar} name={userPersona.name} size="md" />
             <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold text-slate-200 truncate">
                 {userPersona.name}

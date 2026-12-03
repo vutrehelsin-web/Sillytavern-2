@@ -192,6 +192,48 @@ export async function uploadWavVoiceFile(
   return (await res.json()) as WavVoiceAsset;
 }
 
+export async function uploadAvatarImageFile(
+  file: File,
+  preferredPrefix?: string
+): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  const base64 = btoa(binary);
+
+  const extMatch = file.name.match(/\.(png|jpe?g|webp|gif)$/i);
+  const ext = extMatch ? extMatch[0].toLowerCase() : '.png';
+  const base = (preferredPrefix || file.name.replace(/\.[^.]+$/, '') || 'avatar')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-');
+  const filename = `${base || 'avatar'}${ext}`;
+
+  const res = await fetch('/api/avatars/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename, base64 }),
+  });
+
+  if (!res.ok) {
+    let message = `No se pudo subir la imagen (${res.status})`;
+    try {
+      const err = (await res.json()) as { error?: string };
+      if (err.error) message = err.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(message);
+  }
+
+  const data = (await res.json()) as { url: string };
+  return data.url;
+}
+
 export function normalizeCharacterCard(
   raw: Record<string, unknown>,
   fallbackWorldId = ''
