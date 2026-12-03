@@ -81,7 +81,7 @@ export const PRESET_CHARACTERS: CharacterCard[] = [
 
 export const DEFAULT_TTS_CONFIG: TtsConfig = {
   engineMode: 'chatterbox',
-  endpointUrl: '',
+  endpointUrl: 'https://tts-delivery.onrender.com',
   fallbackToGemini: true,
   autoPlay: false,
   textFilter: 'strip_asterisks',

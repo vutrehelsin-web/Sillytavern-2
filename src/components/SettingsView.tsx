@@ -513,7 +513,12 @@ export function SettingsView({
                   endpointUrl: 'https://tts-delivery.onrender.com',
                 })
               }
-              className="px-3 py-1.5 text-xs rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 cursor-pointer"
+              className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
+                ttsConfig.engineMode === 'chatterbox' &&
+                ttsConfig.endpointUrl.includes('tts-delivery.onrender.com')
+                  ? 'border-amber-400 bg-amber-500 text-slate-950 font-semibold'
+                  : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600'
+              }`}
             >
               Usar Render (tts-delivery.onrender.com)
             </button>
@@ -562,11 +567,11 @@ export function SettingsView({
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               >
-                <option value="elevenlabs">
-                  ElevenLabs (Voz clonada · Multilingual v2)
-                </option>
                 <option value="chatterbox">
-                  Chatterbox / Render (.wav del personaje)
+                  Render / Chatterbox (tts-delivery.onrender.com)
+                </option>
+                <option value="elevenlabs">
+                  ElevenLabs directo (API Key local)
                 </option>
                 <option value="gemini">
                   Voz integrada Gemini (sin servidor GPU)
