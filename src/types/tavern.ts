@@ -1,6 +1,6 @@
 export type ChatProvider = 'gemini' | 'custom';
 
-export type TtsEngineMode = 'chatterbox' | 'gemini' | 'custom';
+export type TtsEngineMode = 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom';
 
 export type TtsTextFilter = 'all' | 'dialogue_only' | 'strip_asterisks';
 
@@ -98,6 +98,8 @@ export interface UnifiedWorkspaceBundle {
 
 export interface ServerConfigInfo {
   hasGeminiKey: boolean;
+  hasGeminiTtsKey?: boolean;
+  hasElevenLabsKey?: boolean;
   hasChatterboxUrl: boolean;
   chatterboxUrlConfigured: string;
   hasCustomChatKey: boolean;

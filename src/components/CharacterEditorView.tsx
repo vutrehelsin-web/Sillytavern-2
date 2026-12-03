@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Download,
@@ -67,6 +67,70 @@ export function CharacterEditorView({
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [newWorldName, setNewWorldName] = useState('');
   const [showQuickWorld, setShowQuickWorld] = useState(false);
+  const [elevenConfigured, setElevenConfigured] = useState(false);
+  const [elevenVoices, setElevenVoices] = useState<
+    Array<{ voice_id: string; name: string; category: string }>
+  >([]);
+  const [cloningToEleven, setCloningToEleven] = useState(false);
+  const [elevenCloneMsg, setElevenCloneMsg] = useState<string | null>(null);
+
+  const loadElevenVoices = async (refresh = false) => {
+    try {
+      const res = await fetch(
+        `/api/elevenlabs/voices${refresh ? '?refresh=1' : ''}`
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        configured?: boolean;
+        voices?: Array<{ voice_id: string; name: string; category: string }>;
+      };
+      setElevenConfigured(Boolean(data.configured));
+      if (Array.isArray(data.voices)) {
+        setElevenVoices(data.voices);
+      }
+    } catch {
+      // Ignore transient error
+    }
+  };
+
+  useEffect(() => {
+    void loadElevenVoices(false);
+  }, []);
+
+  const handleCloneWavToElevenLabs = async () => {
+    if (!character.voiceWavFile) return;
+    setCloningToEleven(true);
+    setElevenCloneMsg(null);
+    try {
+      const res = await fetch('/api/elevenlabs/clone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: character.name || character.voiceWavFile,
+          voiceWavFile: character.voiceWavFile,
+        }),
+      });
+      const data = (await res.json()) as {
+        voice_id?: string;
+        name?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.voice_id) {
+        throw new Error(data.error || 'No se pudo clonar en ElevenLabs.');
+      }
+      await loadElevenVoices(true);
+      onUpdateCharacter({ voiceId: data.voice_id });
+      setElevenCloneMsg(
+        `Voz clonada y asignada en ElevenLabs (${data.voice_id}).`
+      );
+    } catch (err) {
+      setElevenCloneMsg(
+        err instanceof Error ? err.message : 'Error clonando en ElevenLabs.'
+      );
+    } finally {
+      setCloningToEleven(false);
+    }
+  };
 
   const handleUploadAvatar = async (
     file: File | undefined,
@@ -696,10 +760,29 @@ export function CharacterEditorView({
               </div>
             )}
 
+            {elevenConfigured && character.voiceWavFile && (
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={cloningToEleven}
+                  onClick={() => void handleCloneWavToElevenLabs()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  {cloningToEleven && (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  )}
+                  <span>Clonar este .wav en ElevenLabs</span>
+                </button>
+                {elevenCloneMsg && (
+                  <span className="text-xs text-slate-300">{elevenCloneMsg}</span>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Voz integrada de respaldo (si no hay .wav o Chatterbox está apagado)
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-slate-300">
+                  Voz asignada (ElevenLabs clonada o voz integrada)
                 </label>
                 <select
                   value={character.voiceId}
@@ -708,12 +791,36 @@ export function CharacterEditorView({
                   }
                   className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
                 >
-                  {PRESET_VOICES.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
+                  {elevenVoices.length > 0 && (
+                    <optgroup label="ElevenLabs (Clonadas y biblioteca)">
+                      {elevenVoices.map((v) => (
+                        <option key={v.voice_id} value={v.voice_id}>
+                          {v.name} (
+                          {v.category === 'cloned' || v.category === 'professional'
+                            ? 'Clonada'
+                            : v.category}
+                          )
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Voces integradas (Gemini / Render)">
+                    {PRESET_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
+                <input
+                  type="text"
+                  value={character.voiceId}
+                  onChange={(e) =>
+                    onUpdateCharacter({ voiceId: e.target.value })
+                  }
+                  placeholder="O pega aquí un voice_id de ElevenLabs..."
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-1.5 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                />
               </div>
 
               <div className="grid grid-cols-3 gap-3">

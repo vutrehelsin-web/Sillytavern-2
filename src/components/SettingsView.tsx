@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -76,6 +76,43 @@ export function SettingsView({
   const [detectingTts, setDetectingTts] = useState(false);
   const [detectedTtsUrls, setDetectedTtsUrls] = useState<string[]>([]);
   const [ttsDetectMsg, setTtsDetectMsg] = useState<string | null>(null);
+
+  const [elevenVoices, setElevenVoices] = useState<
+    Array<{ voice_id: string; name: string; category: string }>
+  >([]);
+  const [loadingEleven, setLoadingEleven] = useState(false);
+  const [elevenError, setElevenError] = useState<string | null>(null);
+
+  const handleLoadElevenLabsVoices = async (refresh = false) => {
+    setLoadingEleven(true);
+    setElevenError(null);
+    try {
+      const res = await fetch(
+        `/api/elevenlabs/voices${refresh ? '?refresh=1' : ''}`
+      );
+      const data = (await res.json()) as {
+        configured?: boolean;
+        voices?: Array<{ voice_id: string; name: string; category: string }>;
+        error?: string;
+      };
+      if (data.error) throw new Error(data.error);
+      setElevenVoices(Array.isArray(data.voices) ? data.voices : []);
+    } catch (err) {
+      setElevenError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron cargar las voces de ElevenLabs.'
+      );
+    } finally {
+      setLoadingEleven(false);
+    }
+  };
+
+  useEffect(() => {
+    if (serverInfo?.hasElevenLabsKey || ttsConfig.engineMode === 'elevenlabs') {
+      void handleLoadElevenLabsVoices(false);
+    }
+  }, [serverInfo?.hasElevenLabsKey, ttsConfig.engineMode]);
 
   const handleDetectChatterbox = async () => {
     setDetectingTts(true);
@@ -516,11 +553,18 @@ export function SettingsView({
                 value={ttsConfig.engineMode}
                 onChange={(e) =>
                   onChangeTtsConfig({
-                    engineMode: e.target.value as 'chatterbox' | 'gemini' | 'custom',
+                    engineMode: e.target.value as
+                      | 'chatterbox'
+                      | 'elevenlabs'
+                      | 'gemini'
+                      | 'custom',
                   })
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               >
+                <option value="elevenlabs">
+                  ElevenLabs (Voz clonada · Multilingual v2)
+                </option>
                 <option value="chatterbox">
                   Chatterbox / Render (.wav del personaje)
                 </option>
@@ -530,23 +574,51 @@ export function SettingsView({
               </select>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                URL de tu servidor Chatterbox / Render
-              </label>
-              <input
-                type="text"
-                value={ttsConfig.endpointUrl}
-                onChange={(e) =>
-                  onChangeTtsConfig({ endpointUrl: e.target.value })
-                }
-                placeholder={
-                  serverInfo?.chatterboxUrlConfigured ||
-                  'https://tts-delivery.onrender.com (o http://127.0.0.1:8004)'
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-              />
-            </div>
+            {ttsConfig.engineMode === 'elevenlabs' ? (
+              <div className="rounded-lg border border-slate-800 bg-[#0d1117] px-3.5 py-2.5 flex flex-col justify-center space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-200">
+                    ElevenLabs API · Voces clonadas
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadElevenLabsVoices(true)}
+                    disabled={loadingEleven}
+                    className="text-xs text-amber-400 hover:text-amber-300 disabled:opacity-50 cursor-pointer"
+                  >
+                    {loadingEleven ? 'Cargando...' : 'Actualizar voces'}
+                  </button>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {serverInfo?.hasElevenLabsKey
+                    ? elevenVoices.length > 0
+                      ? `${elevenVoices.length} voces disponibles en tu cuenta.`
+                      : 'ELEVENLABS_API_KEY activa en el servidor.'
+                    : 'Falta ELEVENLABS_API_KEY en el archivo .env de tu VPS.'}
+                </p>
+                {elevenError && (
+                  <p className="text-xs text-red-300">{elevenError}</p>
+                )}
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  URL de tu servidor Chatterbox / Render
+                </label>
+                <input
+                  type="text"
+                  value={ttsConfig.endpointUrl}
+                  onChange={(e) =>
+                    onChangeTtsConfig({ endpointUrl: e.target.value })
+                  }
+                  placeholder={
+                    serverInfo?.chatterboxUrlConfigured ||
+                    'https://tts-delivery.onrender.com (o http://127.0.0.1:8004)'
+                  }
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -585,11 +657,22 @@ export function SettingsView({
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               >
-                {PRESET_VOICES.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.label}
-                  </option>
-                ))}
+                {elevenVoices.length > 0 && (
+                  <optgroup label="Tus voces de ElevenLabs">
+                    {elevenVoices.map((v) => (
+                      <option key={v.voice_id} value={v.voice_id}>
+                        {v.name} ({v.category === 'cloned' ? 'Clonada' : v.category})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Voces integradas (Gemini / Render)">
+                  {PRESET_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </div>
           </div>
@@ -885,6 +968,14 @@ export function SettingsView({
                 }`}
               />
               <span>GEMINI_API_KEY</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <CheckCircle2
+                className={`w-3.5 h-3.5 ${
+                  serverInfo?.hasElevenLabsKey ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>ELEVENLABS_API_KEY</span>
             </div>
             <div className="flex items-center gap-2">
               <CheckCircle2

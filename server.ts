@@ -68,7 +68,12 @@ function normalizeHttpUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   const lower = trimmed.toLowerCase();
-  if (lower === 'chatterbox' || lower === 'gemini' || lower === 'native') {
+  if (
+    lower === 'chatterbox' ||
+    lower === 'elevenlabs' ||
+    lower === 'gemini' ||
+    lower === 'native'
+  ) {
     return trimmed;
   }
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
@@ -90,6 +95,10 @@ function isBrokenAiStudioPreviewUrl(url: string): boolean {
   }
 }
 
+function getElevenLabsApiKey(): string {
+  return process.env.ELEVENLABS_API_KEY?.trim() || '';
+}
+
 function getConfiguredChatterboxUrl(): string {
   const explicit = normalizeHttpUrl(process.env.CHATTERBOX_URL || '');
   if (explicit && !isBrokenAiStudioPreviewUrl(explicit)) return explicit;
@@ -103,15 +112,19 @@ function getConfiguredChatterboxUrl(): string {
   return '';
 }
 
-function getDefaultTtsEngine(): 'chatterbox' | 'gemini' | 'custom' {
+function getDefaultTtsEngine(): 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom' {
   const raw = (process.env.TTS_ENDPOINT_URL || '').trim().toLowerCase();
+  if (raw === 'elevenlabs') return 'elevenlabs';
   if (raw === 'gemini' || raw === 'native') return 'gemini';
-  if (raw === 'chatterbox' || process.env.CHATTERBOX_URL?.trim()) {
+  if (
+    process.env.CHATTERBOX_URL?.trim() ||
+    raw.startsWith('http://') ||
+    raw.startsWith('https://')
+  ) {
     return 'chatterbox';
   }
-  if (raw.startsWith('http://') || raw.startsWith('https://')) {
-    return 'chatterbox';
-  }
+  if (getElevenLabsApiKey()) return 'elevenlabs';
+  if (raw === 'chatterbox') return 'chatterbox';
   return getGeminiTtsClient() ? 'gemini' : 'chatterbox';
 }
 
@@ -381,6 +394,196 @@ function resolveVoiceWavAsset(voiceWavFile?: string): {
     }
   }
   return { wavBuffer: null, wavName: '', mtimeMs: 0 };
+}
+
+interface ElevenLabsVoiceItem {
+  voice_id: string;
+  name: string;
+  category: string;
+  labels?: Record<string, string>;
+}
+
+let elevenLabsVoicesCache: {
+  key: string;
+  expiresAt: number;
+  voices: ElevenLabsVoiceItem[];
+} | null = null;
+
+async function fetchElevenLabsVoices(
+  apiKey: string,
+  forceRefresh = false
+): Promise<ElevenLabsVoiceItem[]> {
+  if (
+    !forceRefresh &&
+    elevenLabsVoicesCache &&
+    elevenLabsVoicesCache.key === apiKey &&
+    elevenLabsVoicesCache.expiresAt > Date.now()
+  ) {
+    return elevenLabsVoicesCache.voices;
+  }
+
+  const res = await fetch('https://api.elevenlabs.io/v1/voices', {
+    headers: {
+      'xi-api-key': apiKey,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `ElevenLabs devolvió HTTP ${res.status}${errText ? `: ${errText.slice(0, 240)}` : ''}`
+    );
+  }
+
+  const data = (await res.json()) as { voices?: ElevenLabsVoiceItem[] };
+  const priority = (cat: string): number => {
+    const c = (cat || '').toLowerCase();
+    if (c === 'cloned' || c === 'professional') return 0;
+    if (c === 'generated') return 1;
+    return 2;
+  };
+  const voices = (Array.isArray(data.voices) ? data.voices : [])
+    .map((v) => ({
+      voice_id: v.voice_id,
+      name: v.name,
+      category: v.category || 'premade',
+      labels: v.labels,
+    }))
+    .sort((a, b) => priority(a.category) - priority(b.category));
+
+  elevenLabsVoicesCache = {
+    key: apiKey,
+    expiresAt: Date.now() + 60_000,
+    voices,
+  };
+  return voices;
+}
+
+async function synthesizeElevenLabsSpeech(params: {
+  text: string;
+  voice: string;
+  exaggeration?: number;
+  cfgWeight?: number;
+}): Promise<{ audioBuffer: Buffer; contentType: string; voiceUsed: string }> {
+  const apiKey = getElevenLabsApiKey();
+  if (!apiKey) {
+    throw new Error(
+      'Falta ELEVENLABS_API_KEY en el archivo .env del servidor.'
+    );
+  }
+
+  const requested = params.voice.trim();
+  const requestedLower = requested.toLowerCase();
+  const presetIds = new Set([
+    'camila-ar',
+    'valentina-ar',
+    'lucia-ar',
+    'sofia-ar',
+    'julieta-misiones-ar',
+    'kore',
+    'zephyr',
+    'puck',
+    'charon',
+    'fenrir',
+  ]);
+  const looksLikeVoiceId =
+    /^[A-Za-z0-9_-]{15,48}$/.test(requested) && !presetIds.has(requestedLower);
+
+  let matched: ElevenLabsVoiceItem | undefined;
+  let resolvedVoiceId = looksLikeVoiceId
+    ? requested
+    : process.env.ELEVENLABS_VOICE_ID?.trim() || '';
+
+  if (!resolvedVoiceId) {
+    let voices: ElevenLabsVoiceItem[] = [];
+    try {
+      voices = await fetchElevenLabsVoices(apiKey);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('voices_read')) {
+        throw new Error(
+          'Tu clave de ElevenLabs no tiene permiso voices_read para listar voces. Pega el voice_id de tu voz clonada en Personajes y Voz (o en ELEVENLABS_VOICE_ID en .env).'
+        );
+      }
+      throw err;
+    }
+
+    matched =
+      voices.find(
+        (v) =>
+          v.voice_id === requested ||
+          v.name.trim().toLowerCase() === requestedLower
+      ) ||
+      voices.find((v) =>
+        ['cloned', 'professional', 'generated'].includes(
+          v.category.toLowerCase()
+        )
+      ) ||
+      voices[0];
+    resolvedVoiceId = matched?.voice_id || '';
+  }
+
+  if (!resolvedVoiceId) {
+    throw new Error(
+      'Tu cuenta de ElevenLabs no devolvió ninguna voz disponible. Pega un voice_id en el personaje.'
+    );
+  }
+
+  const stability =
+    typeof params.cfgWeight === 'number'
+      ? Math.min(0.9, Math.max(0.2, 1.0 - params.cfgWeight * 0.45))
+      : 0.45;
+  const similarityBoost =
+    typeof params.cfgWeight === 'number'
+      ? Math.min(0.95, Math.max(0.5, 0.5 + params.cfgWeight * 0.45))
+      : 0.82;
+  const style =
+    typeof params.exaggeration === 'number'
+      ? Math.min(1.0, Math.max(0.0, params.exaggeration * 0.7))
+      : 0.3;
+
+  const modelId =
+    process.env.ELEVENLABS_MODEL_ID?.trim() || 'eleven_multilingual_v2';
+
+  const ttsRes = await fetch(
+    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(resolvedVoiceId)}?output_format=mp3_44100_128`,
+    {
+      method: 'POST',
+      headers: {
+        'xi-api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+      },
+      body: JSON.stringify({
+        text: params.text,
+        model_id: modelId,
+        voice_settings: {
+          stability,
+          similarity_boost: similarityBoost,
+          style,
+          use_speaker_boost: true,
+        },
+      }),
+      signal: AbortSignal.timeout(45000),
+    }
+  );
+
+  if (!ttsRes.ok) {
+    const errText = await ttsRes.text().catch(() => '');
+    throw new Error(
+      `ElevenLabs devolvió HTTP ${ttsRes.status}${errText ? `: ${errText.slice(0, 260)}` : ''}`
+    );
+  }
+
+  const audioBuffer = Buffer.from(await ttsRes.arrayBuffer());
+  const contentType = ttsRes.headers.get('content-type') || 'audio/mpeg';
+  return {
+    audioBuffer,
+    contentType: contentType.includes('audio') ? contentType : 'audio/mpeg',
+    voiceUsed: matched ? `${matched.name} (${resolvedVoiceId})` : resolvedVoiceId,
+  };
 }
 
 async function synthesizeChatterboxSpeech(params: {
@@ -1433,6 +1636,7 @@ async function startServer(): Promise<void> {
       node: process.version,
       hasGeminiKey: Boolean(getGeminiClient()),
       hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
+      hasElevenLabsKey: Boolean(getElevenLabsApiKey()),
       hasChatterboxUrl: Boolean(chatterboxUrl),
       chatterboxUrlConfigured: chatterboxUrl,
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
@@ -1736,12 +1940,97 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.get('/api/elevenlabs/voices', async (req: Request, res: Response) => {
+    const apiKey = getElevenLabsApiKey();
+    if (!apiKey) {
+      res.json({ configured: false, voices: [] });
+      return;
+    }
+    try {
+      const force = req.query.refresh === '1';
+      const voices = await fetchElevenLabsVoices(apiKey, force);
+      res.json({ configured: true, voices });
+    } catch (err) {
+      res.status(502).json({
+        configured: true,
+        voices: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.post('/api/elevenlabs/clone', async (req: Request, res: Response) => {
+    const apiKey = getElevenLabsApiKey();
+    if (!apiKey) {
+      res.status(400).json({
+        error: 'Falta ELEVENLABS_API_KEY en el archivo .env del servidor.',
+      });
+      return;
+    }
+    const body = (req.body || {}) as {
+      name?: string;
+      voiceWavFile?: string;
+      description?: string;
+    };
+    const { wavBuffer, wavName } = resolveVoiceWavAsset(body.voiceWavFile);
+    if (!wavBuffer || !wavName) {
+      res.status(400).json({
+        error: 'Selecciona un archivo .wav guardado en el servidor para clonarlo en ElevenLabs.',
+      });
+      return;
+    }
+
+    try {
+      const form = new FormData();
+      form.append('name', (body.name || wavName.replace(/\.wav$/i, '')).trim());
+      if (body.description?.trim()) {
+        form.append('description', body.description.trim());
+      }
+      const arrayBuf = wavBuffer.buffer.slice(
+        wavBuffer.byteOffset,
+        wavBuffer.byteOffset + wavBuffer.byteLength
+      ) as ArrayBuffer;
+      form.append(
+        'files',
+        new Blob([arrayBuf], { type: 'audio/wav' }),
+        wavName
+      );
+
+      const upRes = await fetch('https://api.elevenlabs.io/v1/voices/add', {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+        },
+        body: form,
+        signal: AbortSignal.timeout(45000),
+      });
+      const data = (await upRes.json().catch(() => ({}))) as {
+        voice_id?: string;
+        detail?: { message?: string } | string;
+      };
+      if (!upRes.ok || !data.voice_id) {
+        const detail =
+          typeof data.detail === 'string'
+            ? data.detail
+            : data.detail?.message || `HTTP ${upRes.status}`;
+        throw new Error(`ElevenLabs no pudo clonar el audio: ${detail}`);
+      }
+      elevenLabsVoicesCache = null;
+      res.json({ ok: true, voice_id: data.voice_id, name: body.name || wavName });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
   app.get('/api/config', (_req: Request, res: Response) => {
     const chatterboxUrl = getConfiguredChatterboxUrl();
     const customChatUrl = process.env.CUSTOM_CHAT_BASE_URL?.trim() || '';
     res.json({
       hasGeminiKey: Boolean(getGeminiClient()),
       hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
+      hasElevenLabsKey: Boolean(getElevenLabsApiKey()),
       hasChatterboxUrl: Boolean(chatterboxUrl),
       chatterboxUrlConfigured: chatterboxUrl,
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
@@ -1867,7 +2156,7 @@ async function startServer(): Promise<void> {
     }
 
     const body = (req.body || {}) as {
-      engineMode?: 'chatterbox' | 'gemini' | 'custom';
+      engineMode?: 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom';
       endpointUrl?: string;
       fallbackToGemini?: boolean;
       text?: string;
@@ -1904,7 +2193,9 @@ async function startServer(): Promise<void> {
     let engineMode = body.engineMode || getDefaultTtsEngine();
     if (!body.engineMode) {
       const lowerEndpoint = rawEndpoint.toLowerCase();
-      if (lowerEndpoint === 'gemini' || lowerEndpoint === 'native') {
+      if (lowerEndpoint === 'elevenlabs') {
+        engineMode = 'elevenlabs';
+      } else if (lowerEndpoint === 'gemini' || lowerEndpoint === 'native') {
         engineMode = 'gemini';
       } else if (
         lowerEndpoint.startsWith('http://') ||
@@ -1915,6 +2206,48 @@ async function startServer(): Promise<void> {
     }
 
     const startMs = Date.now();
+
+    if (engineMode === 'elevenlabs') {
+      try {
+        const result = await synthesizeElevenLabsSpeech({
+          text,
+          voice,
+          exaggeration: body.exaggeration,
+          cfgWeight: body.cfgWeight,
+        });
+        res.setHeader('Content-Type', result.contentType);
+        res.setHeader('X-TTS-Engine', `elevenlabs:${result.voiceUsed}`);
+        res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
+        res.send(result.audioBuffer);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[TTS][ElevenLabs]', msg);
+
+        if (fallbackToGemini && getGeminiTtsClient()) {
+          try {
+            const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
+              text,
+              voice,
+            });
+            const safeWarning = `ElevenLabs no disponible (${msg}) - usando voz integrada Gemini.`
+              .replace(/[^\x20-\x7E]/g, ' ')
+              .slice(0, 220);
+            res.setHeader('Content-Type', 'audio/wav');
+            res.setHeader('X-TTS-Engine', modelUsed);
+            res.setHeader('X-TTS-Fallback', 'elevenlabs->gemini');
+            res.setHeader('X-TTS-Warning', safeWarning);
+            res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
+            res.send(audioBuffer);
+            return;
+          } catch (fallbackErr) {
+            console.error('[TTS Error][ElevenLabs->Gemini Fallback]', fallbackErr);
+          }
+        }
+
+        res.status(502).json({ error: msg });
+      }
+      return;
+    }
 
     if (engineMode === 'gemini') {
       try {
