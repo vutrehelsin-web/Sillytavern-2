@@ -1,20 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, Plus, Search, X } from 'lucide-react';
 import type {
   CharacterCard,
   ChatMessage,
   ChatModelConfig,
   ChatSession,
-  LorebookEntry,
   ServerConfigInfo,
   TtsConfig,
+  UnifiedWorkspaceBundle,
   UserPersona,
+  WavVoiceAsset,
+  WorldInfo,
 } from './types/tavern';
 import {
+  createBlankWorkspaceState,
   DEFAULT_CHAT_CONFIG,
-  DEFAULT_LOREBOOK,
   DEFAULT_TTS_CONFIG,
   DEFAULT_USER_PERSONA,
+  DEFAULT_WORLDS,
   PRESET_CHARACTERS,
 } from './data/presets';
 import { Avatar } from './components/Avatar';
@@ -24,20 +27,22 @@ import { LorebookView } from './components/LorebookView';
 import { SettingsView } from './components/SettingsView';
 import {
   applyTavernMacros,
+  buildUnifiedBundle,
+  parseUnifiedWorkspaceJson,
   synthesizeSpeechAudio,
   type TtsSynthesisResult,
 } from './utils/tavernHelpers';
 
-type ActiveTab = 'chat' | 'characters' | 'lorebook' | 'settings';
+type ActiveTab = 'chat' | 'characters' | 'worlds' | 'settings';
 
 const STORAGE_KEYS = {
-  characters: 'stv_characters_v1',
-  activeCharId: 'stv_active_char_v1',
-  sessions: 'stv_sessions_v1',
-  lorebook: 'stv_lorebook_v1',
-  userPersona: 'stv_persona_v1',
-  ttsConfig: 'stv_tts_config_v1',
-  chatConfig: 'stv_chat_config_v1',
+  characters: 'stv_v2_characters',
+  activeCharId: 'stv_v2_active_char',
+  worlds: 'stv_v2_worlds',
+  sessions: 'stv_v2_sessions',
+  userPersona: 'stv_v2_persona',
+  ttsConfig: 'stv_v2_tts_config',
+  chatConfig: 'stv_v2_chat_config',
 };
 
 function readStored<T>(key: string, fallback: T): T {
@@ -74,11 +79,11 @@ export default function App() {
   const [activeCharId, setActiveCharId] = useState<string>(() =>
     readStored(STORAGE_KEYS.activeCharId, PRESET_CHARACTERS[0].id)
   );
+  const [worlds, setWorlds] = useState<WorldInfo[]>(() =>
+    readStored(STORAGE_KEYS.worlds, DEFAULT_WORLDS)
+  );
   const [userPersona, setUserPersona] = useState<UserPersona>(() =>
     readStored(STORAGE_KEYS.userPersona, DEFAULT_USER_PERSONA)
-  );
-  const [lorebook, setLorebook] = useState<LorebookEntry[]>(() =>
-    readStored(STORAGE_KEYS.lorebook, DEFAULT_LOREBOOK)
   );
   const [ttsConfig, setTtsConfig] = useState<TtsConfig>(() =>
     readStored(STORAGE_KEYS.ttsConfig, DEFAULT_TTS_CONFIG)
@@ -89,9 +94,11 @@ export default function App() {
   const [sessions, setSessions] = useState<Record<string, ChatSession>>(() =>
     readStored(STORAGE_KEYS.sessions, {})
   );
+  const [wavVoices, setWavVoices] = useState<WavVoiceAsset[]>([]);
   const [serverInfo, setServerInfo] = useState<ServerConfigInfo | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [serverHydrated, setServerHydrated] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -103,6 +110,7 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [audioWarning, setAudioWarning] = useState<string | null>(null);
   const [cachedAudio, setCachedAudio] = useState<
     Record<string, TtsSynthesisResult>
   >({});
@@ -115,7 +123,54 @@ export default function App() {
     [characters, activeCharId]
   );
 
-  // Persist workspace state locally
+  const linkedWorld = useMemo(
+    () => worlds.find((w) => w.id === activeCharacter.worldId),
+    [worlds, activeCharacter.worldId]
+  );
+
+  const unifiedBundle = useMemo(
+    () =>
+      buildUnifiedBundle({
+        usuario: userPersona,
+        mundos: worlds,
+        personajes: characters,
+        chats: sessions,
+        personajeActivoId: activeCharacter.id,
+      }),
+    [userPersona, worlds, characters, sessions, activeCharacter.id]
+  );
+
+  const unifiedJsonPreview = useMemo(
+    () => JSON.stringify(unifiedBundle, null, 2),
+    [unifiedBundle]
+  );
+
+  const refreshWavVoices = useCallback(async () => {
+    try {
+      const res = await fetch('/api/wav-voices');
+      if (!res.ok) return;
+      const data = (await res.json()) as { voices?: WavVoiceAsset[] };
+      if (Array.isArray(data.voices)) {
+        setWavVoices(data.voices);
+      }
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
+  const applyBundleState = useCallback((bundle: UnifiedWorkspaceBundle) => {
+    setUserPersona(bundle.usuario);
+    setWorlds(bundle.mundos);
+    setCharacters(bundle.personajes);
+    setSessions(bundle.chats);
+    setActiveCharId(bundle.personajeActivoId || bundle.personajes[0]?.id || '');
+    setCachedAudio({});
+    setAudioError(null);
+    setAudioWarning(null);
+    setChatError(null);
+  }, []);
+
+  // Persist locally
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.characters, JSON.stringify(characters));
   }, [characters]);
@@ -125,12 +180,12 @@ export default function App() {
   }, [activeCharId]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.userPersona, JSON.stringify(userPersona));
-  }, [userPersona]);
+    localStorage.setItem(STORAGE_KEYS.worlds, JSON.stringify(worlds));
+  }, [worlds]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.lorebook, JSON.stringify(lorebook));
-  }, [lorebook]);
+    localStorage.setItem(STORAGE_KEYS.userPersona, JSON.stringify(userPersona));
+  }, [userPersona]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.ttsConfig, JSON.stringify(ttsConfig));
@@ -144,8 +199,25 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions));
   }, [sessions]);
 
-  // Fetch non-secret server configuration on mount
+  // Sync unified workspace file to server so phone/PC share data/workspace.json
   useEffect(() => {
+    if (!serverHydrated) return;
+    const timer = setTimeout(() => {
+      void fetch('/api/workspace', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(unifiedBundle),
+      }).catch(() => {
+        // Ignore offline/transient save error
+      });
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [unifiedBundle, serverHydrated]);
+
+  // Load config, wav voices, and server workspace on mount
+  useEffect(() => {
+    void refreshWavVoices();
+
     fetch('/api/config')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: ServerConfigInfo | null) => {
@@ -153,6 +225,7 @@ export default function App() {
         setServerInfo(data);
         setTtsConfig((prev) => ({
           ...prev,
+          engineMode: prev.engineMode || data.defaultTtsEngine,
           endpointUrl: prev.endpointUrl || data.defaultTtsEndpoint,
         }));
         setChatConfig((prev) => ({
@@ -162,11 +235,32 @@ export default function App() {
         }));
       })
       .catch(() => {
-        // Ignore startup check errors
+        // Ignore startup check error
       });
-  }, []);
 
-  // Ensure active character always has an initialized session with its greeting
+    fetch('/api/workspace')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { workspace?: unknown } | null) => {
+        if (data?.workspace) {
+          try {
+            const parsed = parseUnifiedWorkspaceJson(
+              JSON.stringify(data.workspace)
+            );
+            applyBundleState(parsed);
+          } catch {
+            // Keep local state if malformed
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore startup fetch error
+      })
+      .finally(() => {
+        setServerHydrated(true);
+      });
+  }, [applyBundleState, refreshWavVoices]);
+
+  // Ensure active character always has an initialized session with greeting
   useEffect(() => {
     if (!sessions[activeCharacter.id]) {
       setSessions((prev) => ({
@@ -232,8 +326,10 @@ export default function App() {
     charOverride?: CharacterCard
   ) => {
     setAudioError(null);
+    setAudioWarning(null);
     const existing = cachedAudio[cacheKey];
     if (existing) {
+      if (existing.warning) setAudioWarning(existing.warning);
       await playAudioBlob(cacheKey, existing.blobUrl);
       return;
     }
@@ -245,11 +341,14 @@ export default function App() {
         character: charOverride ?? activeCharacter,
         ttsConfig,
       });
+      if (result.warning) {
+        setAudioWarning(result.warning);
+      }
       setCachedAudio((prev) => ({ ...prev, [cacheKey]: result }));
       await playAudioBlob(cacheKey, result.blobUrl);
     } catch (err) {
       setAudioError(
-        err instanceof Error ? err.message : 'Speech synthesis failed.'
+        err instanceof Error ? err.message : 'No se pudo generar el audio.'
       );
     } finally {
       setLoadingMessageId(null);
@@ -309,13 +408,15 @@ export default function App() {
     swipeIndex: number;
     continueMode?: boolean;
   }) => {
-    const { char, historyForPrompt, targetMsgId, swipeIndex, continueMode } = params;
+    const { char, historyForPrompt, targetMsgId, swipeIndex, continueMode } =
+      params;
     setIsGenerating(true);
     setChatError(null);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    const charWorld = worlds.find((w) => w.id === char.worldId);
     const contextWindow = historyForPrompt
       .slice(-chatConfig.contextDepth)
       .map((m) => ({
@@ -330,7 +431,7 @@ export default function App() {
 
     const modelName =
       chatConfig.provider === 'custom'
-        ? chatConfig.customModel.trim() || 'custom-model'
+        ? chatConfig.customModel.trim() || 'modelo-externo'
         : chatConfig.geminiModel;
 
     let accumulated = '';
@@ -360,24 +461,26 @@ export default function App() {
             name: userPersona.name,
             description: userPersona.description,
           },
-          worldInfo: lorebook,
+          worldName: charWorld?.name || '',
+          worldDescription: charWorld?.description || '',
+          worldInfo: charWorld?.entries || [],
           messages: contextWindow,
         }),
       });
 
       if (!response.ok) {
-        let message = `Chat request failed (${response.status})`;
+        let message = `Error en el chat (${response.status})`;
         try {
           const errData = (await response.json()) as { error?: string };
           if (errData.error) message = errData.error;
         } catch {
-          // ignore parse failure
+          // ignore
         }
         throw new Error(message);
       }
 
       if (!response.body) {
-        throw new Error('Server returned an empty chat stream.');
+        throw new Error('El servidor devolvió un stream vacío.');
       }
 
       const reader = response.body.getReader();
@@ -439,7 +542,7 @@ export default function App() {
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         const msg =
-          err instanceof Error ? err.message : 'Failed to generate response.';
+          err instanceof Error ? err.message : 'No se pudo generar la respuesta.';
         setChatError(msg);
       }
     } finally {
@@ -571,30 +674,31 @@ export default function App() {
     const id = `char-${Date.now().toString(36)}`;
     const newChar: CharacterCard = {
       id,
-      name: 'New Character',
-      tagline: 'Custom Roleplay Companion',
+      name: 'Nuevo Personaje',
+      tagline: 'Creado desde cero',
       avatar: '',
-      description: '{{char}} is an original character created in SillyTavern Voice.',
-      personality: 'Thoughtful, expressive, grounded.',
-      scenario: 'A quiet conversation with {{user}}.',
+      description: '{{char}} es un personaje nuevo creado en SillyTavern Voz.',
+      personality: 'Cercano, natural y expresivo.',
+      scenario: 'Una charla tranquila con {{user}}.',
       firstMessage:
-        '*{{char}} glances up as you arrive.* "Ready when you are, {{user}}."',
+        '*{{char}} sonríe apenas llegás.* "Hola {{user}}, ¿en qué andamos hoy?"',
       exampleDialogue: '',
       systemPrompt: '',
-      voiceId: ttsConfig.defaultVoiceId || 'Rachel',
-      voiceModel: ttsConfig.defaultModelId || 'eleven_multilingual_v2',
+      worldId: worlds[0]?.id || '',
+      voiceWavFile: '',
+      voiceId: ttsConfig.defaultVoiceId || 'camila-ar',
       voiceSpeed: 1.0,
-      voiceStability: 0.55,
-      voiceSimilarity: 0.78,
+      voiceExaggeration: 0.5,
+      voiceCfgWeight: 0.5,
     };
     setCharacters((prev) => [newChar, ...prev]);
     setActiveCharId(id);
     setActiveTab('characters');
   };
 
-  const handleImportCharacter = (card: CharacterCard) => {
-    setCharacters((prev) => [card, ...prev]);
-    setActiveCharId(card.id);
+  const handleImportJsonBundleOrCard = (rawJson: string) => {
+    const bundle = parseUnifiedWorkspaceJson(rawJson);
+    applyBundleState(bundle);
   };
 
   const handleDeleteCharacter = (id: string) => {
@@ -604,6 +708,49 @@ export default function App() {
     if (activeCharId === id) {
       setActiveCharId(remaining[0].id);
     }
+  };
+
+  const handleCreateQuickWorld = (name: string): string => {
+    const id = `mundo-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
+    setWorlds((prev) => [
+      { id, name, description: '', entries: [] },
+      ...prev,
+    ]);
+    return id;
+  };
+
+  const handleExportUnifiedJson = () => {
+    const blob = new Blob([unifiedJsonPreview], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'mundo-unificado.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleResetFromZero = async () => {
+    handleStopAudio();
+    Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
+    await fetch('/api/workspace', { method: 'DELETE' }).catch(() => {});
+    const blank = createBlankWorkspaceState();
+    applyBundleState(blank);
+    setActiveTab('characters');
+  };
+
+  const handleRestoreStarterCami = async () => {
+    handleStopAudio();
+    Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
+    await fetch('/api/workspace', { method: 'DELETE' }).catch(() => {});
+    applyBundleState({
+      version: 1,
+      usuario: DEFAULT_USER_PERSONA,
+      mundos: DEFAULT_WORLDS,
+      personajes: PRESET_CHARACTERS,
+      chats: {},
+      personajeActivoId: PRESET_CHARACTERS[0].id,
+    });
+    setActiveTab('chat');
   };
 
   const filteredCharacters = useMemo(() => {
@@ -618,9 +765,9 @@ export default function App() {
 
   const navItems: Array<{ id: ActiveTab; label: string }> = [
     { id: 'chat', label: 'Chat' },
-    { id: 'characters', label: 'Characters' },
-    { id: 'lorebook', label: 'Lorebook' },
-    { id: 'settings', label: 'Voice & Model' },
+    { id: 'characters', label: 'Personajes y Voz' },
+    { id: 'worlds', label: 'Mundos' },
+    { id: 'settings', label: 'Archivo Único y TTS' },
   ];
 
   return (
@@ -632,17 +779,17 @@ export default function App() {
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
             className="lg:hidden p-1.5 rounded-md text-slate-300 hover:bg-slate-800 cursor-pointer"
-            aria-label="Toggle character sidebar"
+            aria-label="Abrir lista de personajes"
           >
             {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
           <span className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-            SillyTavern Voice
+            SillyTavern Voz
           </span>
         </div>
 
         <nav
-          aria-label="Workspace views"
+          aria-label="Vistas principales"
           className="flex items-center gap-4 sm:gap-6 overflow-x-auto"
         >
           {navItems.map((item) => {
@@ -674,7 +821,7 @@ export default function App() {
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>New Character</span>
+            <span>Nuevo Personaje</span>
           </button>
         </div>
       </header>
@@ -694,7 +841,7 @@ export default function App() {
                 type="text"
                 value={charSearch}
                 onChange={(e) => setCharSearch(e.target.value)}
-                placeholder="Filter characters..."
+                placeholder="Buscar personaje..."
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-800 pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
               />
             </div>
@@ -704,6 +851,7 @@ export default function App() {
             {filteredCharacters.map((char) => {
               const isSelected = char.id === activeCharacter.id;
               const msgCount = sessions[char.id]?.messages.length ?? 1;
+              const charWorld = worlds.find((w) => w.id === char.worldId);
 
               return (
                 <button
@@ -728,7 +876,9 @@ export default function App() {
                       {char.name}
                     </div>
                     <div className="text-xs text-slate-400 truncate flex items-center gap-1.5 font-mono-tabular">
-                      <span className="truncate">{char.voiceId}</span>
+                      <span className="truncate">
+                        {charWorld ? charWorld.name : 'Sin mundo'}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span className="shrink-0">{msgCount} msgs</span>
                     </div>
@@ -745,7 +895,7 @@ export default function App() {
                 {userPersona.name}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                Active Persona
+                Usuario activo
               </div>
             </div>
             <button
@@ -756,7 +906,7 @@ export default function App() {
               }}
               className="text-xs text-amber-400 hover:text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Edit
+              Editar
             </button>
           </div>
         </aside>
@@ -774,7 +924,7 @@ export default function App() {
           {chatError && activeTab === 'chat' && (
             <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-2.5 bg-red-950/50 border-b border-red-800/60 text-xs text-red-200">
               <p className="min-w-0">
-                <span className="font-semibold text-red-300">Chat Error: </span>
+                <span className="font-semibold text-red-300">Error de chat: </span>
                 {chatError}
               </p>
               <button
@@ -782,7 +932,7 @@ export default function App() {
                 onClick={() => setChatError(null)}
                 className="px-2.5 py-1 rounded border border-red-700/70 text-red-200 hover:bg-red-900/40 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Dismiss
+                Cerrar
               </button>
             </div>
           )}
@@ -790,6 +940,7 @@ export default function App() {
           {activeTab === 'chat' && (
             <ChatView
               character={activeCharacter}
+              linkedWorld={linkedWorld}
               userPersona={userPersona}
               messages={currentMessages}
               chatConfig={chatConfig}
@@ -806,6 +957,7 @@ export default function App() {
               onToggleAutoPlay={() =>
                 setTtsConfig((prev) => ({ ...prev, autoPlay: !prev.autoPlay }))
               }
+              onGoToCharacterEdit={() => setActiveTab('characters')}
               audioState={{
                 activeMessageId,
                 loadingMessageId,
@@ -813,6 +965,7 @@ export default function App() {
                 currentTime,
                 duration,
                 error: audioError,
+                warning: audioWarning,
                 cachedAudio,
               }}
               onPlayMessageAudio={(key, text) =>
@@ -821,7 +974,10 @@ export default function App() {
               onTogglePauseAudio={handleTogglePauseAudio}
               onStopAudio={handleStopAudio}
               onSeekAudio={handleSeekAudio}
-              onClearAudioError={() => setAudioError(null)}
+              onClearAudioError={() => {
+                setAudioError(null);
+                setAudioWarning(null);
+              }}
             />
           )}
 
@@ -829,6 +985,8 @@ export default function App() {
             <CharacterEditorView
               character={activeCharacter}
               charactersCount={characters.length}
+              worlds={worlds}
+              wavVoices={wavVoices}
               userPersona={userPersona}
               onUpdateCharacter={(patch) =>
                 setCharacters((prev) =>
@@ -838,8 +996,10 @@ export default function App() {
                 )
               }
               onCreateCharacter={handleCreateCharacter}
-              onImportCharacter={handleImportCharacter}
+              onImportJsonFile={handleImportJsonBundleOrCard}
               onDeleteCharacter={handleDeleteCharacter}
+              onCreateQuickWorld={handleCreateQuickWorld}
+              onRefreshWavVoices={refreshWavVoices}
               onUpdateUserPersona={(patch) =>
                 setUserPersona((prev) => ({ ...prev, ...patch }))
               }
@@ -847,17 +1007,18 @@ export default function App() {
                 setActiveTab('chat');
                 void handlePlayMessageAudio(
                   `test-${char.id}-${Date.now()}`,
-                  `Hello ${userPersona.name}, my voice is ${char.voiceId}.`,
+                  `Hola ${userPersona.name}, esta es mi voz en ${linkedWorld?.name || 'nuestro mundo'}.`,
                   char
                 );
               }}
             />
           )}
 
-          {activeTab === 'lorebook' && (
+          {activeTab === 'worlds' && (
             <LorebookView
-              entries={lorebook}
-              onChangeEntries={setLorebook}
+              worlds={worlds}
+              characters={characters}
+              onChangeWorlds={setWorlds}
             />
           )}
 
@@ -867,12 +1028,17 @@ export default function App() {
               chatConfig={chatConfig}
               serverInfo={serverInfo}
               activeCharacter={activeCharacter}
+              unifiedJsonPreview={unifiedJsonPreview}
               onChangeTtsConfig={(patch) =>
                 setTtsConfig((prev) => ({ ...prev, ...patch }))
               }
               onChangeChatConfig={(patch) =>
                 setChatConfig((prev) => ({ ...prev, ...patch }))
               }
+              onExportUnifiedJson={handleExportUnifiedJson}
+              onImportUnifiedJson={handleImportJsonBundleOrCard}
+              onResetFromZero={handleResetFromZero}
+              onRestoreStarterCami={handleRestoreStarterCami}
             />
           )}
         </main>

@@ -1,6 +1,6 @@
 {
   "name": "SillyTavern Voice",
-  "description": "Roleplay chat studio with character cards, lorebooks, arbitrary chat models, and ElevenLabs speech synthesis ready for Render.",
+  "description": "SillyTavern unificado y simple en español: personajes, mundos, chat con admin, archivo único JSON y voz Chatterbox con muestra .wav.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

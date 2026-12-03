@@ -1,11 +1,14 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
+  Download,
+  FileJson,
   Loader2,
   Play,
   RotateCcw,
-  Server,
+  Trash2,
+  Upload,
   Volume2,
 } from 'lucide-react';
 import type {
@@ -14,7 +17,7 @@ import type {
   ServerConfigInfo,
   TtsConfig,
 } from '../types/tavern';
-import { DEFAULT_TTS_ENDPOINT, PRESET_VOICES } from '../data/presets';
+import { PRESET_VOICES } from '../data/presets';
 import { synthesizeSpeechAudio } from '../utils/tavernHelpers';
 
 interface SettingsViewProps {
@@ -22,8 +25,13 @@ interface SettingsViewProps {
   chatConfig: ChatModelConfig;
   serverInfo: ServerConfigInfo | null;
   activeCharacter: CharacterCard;
+  unifiedJsonPreview: string;
   onChangeTtsConfig: (patch: Partial<TtsConfig>) => void;
   onChangeChatConfig: (patch: Partial<ChatModelConfig>) => void;
+  onExportUnifiedJson: () => void;
+  onImportUnifiedJson: (rawJson: string) => void;
+  onResetFromZero: () => Promise<void>;
+  onRestoreStarterCami: () => Promise<void>;
 }
 
 export function SettingsView({
@@ -31,11 +39,23 @@ export function SettingsView({
   chatConfig,
   serverInfo,
   activeCharacter,
+  unifiedJsonPreview,
   onChangeTtsConfig,
   onChangeChatConfig,
+  onExportUnifiedJson,
+  onImportUnifiedJson,
+  onResetFromZero,
+  onRestoreStarterCami,
 }: SettingsViewProps) {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [jsonDraft, setJsonDraft] = useState('');
+  const [bundleMsg, setBundleMsg] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
+  const [confirmResetZero, setConfirmResetZero] = useState(false);
+
   const [testPhrase, setTestPhrase] = useState(
-    'La lluvia cae sobre los adoquines mientras la cinta magnética empieza a girar.'
+    'Hola admin, esta es una prueba de voz desde nuestro SillyTavern unificado.'
   );
   const [testingTts, setTestingTts] = useState(false);
   const [testResult, setTestResult] = useState<{
@@ -43,6 +63,45 @@ export function SettingsView({
     message: string;
     audioUrl?: string;
   } | null>(null);
+
+  const handleLoadFile = async (file: File | undefined) => {
+    if (!file) return;
+    setBundleMsg(null);
+    try {
+      const text = await file.text();
+      onImportUnifiedJson(text);
+      setBundleMsg({
+        ok: true,
+        text: `Archivo "${file.name}" cargado: usuario, mundos, personajes y chats actualizados.`,
+      });
+    } catch (err) {
+      setBundleMsg({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo leer el archivo JSON.',
+      });
+    }
+  };
+
+  const handleApplyPastedJson = () => {
+    if (!jsonDraft.trim()) return;
+    setBundleMsg(null);
+    try {
+      onImportUnifiedJson(jsonDraft);
+      setJsonDraft('');
+      setBundleMsg({
+        ok: true,
+        text: 'JSON unificado cargado y enlazado correctamente.',
+      });
+    } catch (err) {
+      setBundleMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'JSON inválido.',
+      });
+    }
+  };
 
   const handleRunTtsTest = async () => {
     if (!testPhrase.trim()) return;
@@ -56,18 +115,18 @@ export function SettingsView({
       });
       setTestResult({
         ok: true,
-        message: `Synthesized ${(result.bytes / 1024).toFixed(1)} KB (${result.mimeType}) in ${result.latencyMs} ms${result.warning ? ` · ${result.warning}` : ''}`,
+        message: `Audio generado (${(result.bytes / 1024).toFixed(1)} KB · ${result.latencyMs} ms${result.engineUsed ? ` · ${result.engineUsed}` : ''})${result.warning ? ` · ${result.warning}` : ''}`,
         audioUrl: result.blobUrl,
       });
       const audio = new Audio(result.blobUrl);
       void audio.play().catch(() => {
-        // User can also click the inline audio controls
+        // User can click play on controls
       });
     } catch (err) {
       setTestResult({
         ok: false,
         message:
-          err instanceof Error ? err.message : 'TTS endpoint test failed.',
+          err instanceof Error ? err.message : 'Falló la prueba de voz.',
       });
     } finally {
       setTestingTts(false);
@@ -79,172 +138,203 @@ export function SettingsView({
       <div className="max-w-4xl mx-auto space-y-8">
         <div>
           <h1 className="font-display text-2xl font-semibold text-slate-100">
-            Voice Endpoint, Chat Model & Render Setup
+            Archivo Único JSON y Voz (Chatterbox)
           </h1>
           <p className="mt-1.5 text-sm text-slate-400 max-w-2xl">
-            Configure your ElevenLabs-compatible speech endpoint, switch between
-            the built-in Gemini chat model or any arbitrary OpenAI-compatible
-            endpoint, and prepare environment variables for Render.
+            Todo tu usuario, mundos, personajes y chats viven en un solo archivo JSON editable, y toda la voz funciona desde este mismo servicio.
           </p>
         </div>
 
-        {/* ElevenLabs TTS Endpoint Configuration */}
+        {/* Single-File Unified Workspace */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <Volume2 className="w-4 h-4 text-amber-400" />
-              <span>ElevenLabs TTS Endpoint</span>
+              <FileJson className="w-4 h-4 text-amber-400" />
+              <span>Un solo archivo para rellenar y cargar todo</span>
             </div>
+
+            <a
+              href="/mundo-unificado.json"
+              download="mundo-unificado.json"
+              className="text-xs text-amber-400 hover:text-amber-300"
+            >
+              Descargar plantilla limpia
+            </a>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={onExportUnifiedJson}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Descargar todo en 1 JSON</span>
+            </button>
+
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                void handleLoadFile(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Cargar archivo JSON completo</span>
+            </button>
 
             <button
               type="button"
-              onClick={() =>
-                onChangeTtsConfig({
-                  endpointUrl:
-                    serverInfo?.defaultTtsEndpoint || DEFAULT_TTS_ENDPOINT,
-                })
-              }
-              className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-100 cursor-pointer"
+              onClick={() => void onRestoreStarterCami()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800/70 text-slate-200 hover:bg-slate-700 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restore Default URL</span>
+              <span>Restaurar Cami + Mundo de Cami + admin</span>
             </button>
-          </div>
 
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <label className="block text-xs font-medium text-slate-300">
-                Speech Endpoint URL (/v1/audio/speech)
-              </label>
-              <div className="flex flex-wrap items-center gap-1.5">
+            {!confirmResetZero ? (
+              <button
+                type="button"
+                onClick={() => setConfirmResetZero(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-red-800/60 text-red-300 hover:bg-red-950/40 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Borrar todo y empezar de cero</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    onChangeTtsConfig({
-                      endpointUrl: 'elevenlabs',
-                      requestMode: 'proxy',
-                      payloadMode: 'elevenlabs',
-                      defaultModelId:
-                        ttsConfig.defaultModelId &&
-                        !ttsConfig.defaultModelId.startsWith('gemini-')
-                          ? ttsConfig.defaultModelId
-                          : 'eleven_v4',
-                    })
-                  }
-                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                  onClick={() => {
+                    void onResetFromZero().then(() => {
+                      setConfirmResetZero(false);
+                      setBundleMsg({
+                        ok: true,
+                        text: 'Se borró todo. Empezaste limpio desde cero con usuario admin.',
+                      });
+                    });
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-500 cursor-pointer"
                 >
-                  Use Native ElevenLabs SDK
+                  Confirmar borrado total
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    onChangeTtsConfig({
-                      endpointUrl: 'gemini',
-                      requestMode: 'proxy',
-                      payloadMode: 'gemini',
-                    })
-                  }
-                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                  onClick={() => setConfirmResetZero(false)}
+                  className="px-3 py-2 text-xs rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
                 >
-                  Use Native Gemini TTS (Built-in)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeTtsConfig({
-                      endpointUrl: 'https://diliveryplusmaster.onrender.com/v1/audio/speech',
-                      requestMode: 'proxy',
-                      payloadMode: 'auto',
-                    })
-                  }
-                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-300 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
-                >
-                  Use DeliveryPlusMaster (Render)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeTtsConfig({
-                      endpointUrl: 'https://tts-delivery.onrender.com/v1/audio/speech',
-                      requestMode: 'proxy',
-                      payloadMode: 'auto',
-                    })
-                  }
-                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-300 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
-                >
-                  Use Render TTS (tts-delivery)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeTtsConfig({
-                      endpointUrl:
-                        'https://ais-pre-u7l73h3ecm66d62zwylz6x-227764188141.us-east1.run.app/v1/audio/speech',
-                    })
-                  }
-                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-300 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
-                >
-                  Use AI Studio Preview
+                  Cancelar
                 </button>
               </div>
-            </div>
-            <input
-              type="text"
-              value={ttsConfig.endpointUrl}
-              onChange={(e) =>
-                onChangeTtsConfig({ endpointUrl: e.target.value })
-              }
-              placeholder={DEFAULT_TTS_ENDPOINT}
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-            />
+            )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-300">
+                O pega / edita aquí tu JSON único directamente:
+              </label>
+              <button
+                type="button"
+                onClick={() => setJsonDraft(unifiedJsonPreview)}
+                className="text-xs text-slate-400 hover:text-amber-300 cursor-pointer"
+              >
+                Cargar JSON actual para editar
+              </button>
+            </div>
+            <textarea
+              value={jsonDraft}
+              onChange={(e) => setJsonDraft(e.target.value)}
+              rows={6}
+              placeholder='Pega aquí el contenido de mundo-unificado.json...'
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={!jsonDraft.trim()}
+                onClick={handleApplyPastedJson}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+              >
+                Aplicar JSON pegado
+              </button>
+            </div>
+          </div>
+
+          {bundleMsg && (
+            <div
+              className={`rounded-lg border px-4 py-3 text-xs ${
+                bundleMsg.ok
+                  ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
+                  : 'border-red-800/70 bg-red-950/40 text-red-200'
+              }`}
+            >
+              {bundleMsg.text}
+            </div>
+          )}
+        </section>
+
+        {/* Chatterbox & Voice Setup */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <Volume2 className="w-4 h-4 text-amber-400" />
+            <span>Motor de Voz (Chatterbox .wav + Voz Integrada)</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Request Mode
+                Motor principal
               </label>
               <select
-                value={ttsConfig.requestMode}
+                value={ttsConfig.engineMode}
                 onChange={(e) =>
                   onChangeTtsConfig({
-                    requestMode: e.target.value as 'proxy' | 'direct',
+                    engineMode: e.target.value as 'chatterbox' | 'gemini' | 'custom',
                   })
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               >
-                <option value="proxy">Server Proxy (/api/tts · Render)</option>
-                <option value="direct">Direct Browser Fetch (CORS / Cookies)</option>
+                <option value="chatterbox">
+                  Chatterbox (clonación con .wav del personaje)
+                </option>
+                <option value="gemini">
+                  Voz integrada Gemini (sin servidor GPU)
+                </option>
               </select>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Payload Format
+                URL de tu servidor Chatterbox (opcional si ya está en CHATTERBOX_URL)
               </label>
-              <select
-                value={ttsConfig.payloadMode}
+              <input
+                type="text"
+                value={ttsConfig.endpointUrl}
                 onChange={(e) =>
-                  onChangeTtsConfig({
-                    payloadMode: e.target.value as
-                      | 'auto'
-                      | 'openai'
-                      | 'elevenlabs'
-                      | 'gemini',
-                  })
+                  onChangeTtsConfig({ endpointUrl: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
-              >
-                <option value="auto">Auto (/v1/audio/speech + fallback)</option>
-                <option value="gemini">Native Gemini TTS (gemini-3.8-flash-lite-tts)</option>
-                <option value="openai">OpenAI Compatible (input, voice, model)</option>
-                <option value="elevenlabs">ElevenLabs Native (text, model_id)</option>
-              </select>
+                placeholder={
+                  serverInfo?.chatterboxUrlConfigured ||
+                  'https://tu-chatterbox.onrender.com (o http://127.0.0.1:8004)'
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+              />
             </div>
+          </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Spoken Text Filter
+                Qué texto leer en voz alta
               </label>
               <select
                 value={ttsConfig.textFilter}
@@ -258,74 +348,53 @@ export function SettingsView({
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               >
-                <option value="strip_asterisks">Strip *actions* (speak narration + quotes)</option>
-                <option value="dialogue_only">Dialogue inside &quot;quotes&quot; only</option>
-                <option value="all">Speak full message text</option>
+                <option value="strip_asterisks">
+                  Quitar *acciones* (leer narración y diálogo)
+                </option>
+                <option value="dialogue_only">Solo texto entre "comillas"</option>
+                <option value="all">Leer todo el mensaje completo</option>
               </select>
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Fallback Voice ID
+                Voz por defecto de respaldo
               </label>
-              <input
-                type="text"
-                list="settings-voice-presets"
+              <select
                 value={ttsConfig.defaultVoiceId}
                 onChange={(e) =>
                   onChangeTtsConfig({ defaultVoiceId: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-              />
-              <datalist id="settings-voice-presets">
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              >
                 {PRESET_VOICES.map((v) => (
                   <option key={v.id} value={v.id}>
                     {v.label}
                   </option>
                 ))}
-              </datalist>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Fallback TTS Model
-              </label>
-              <input
-                type="text"
-                value={ttsConfig.defaultModelId}
-                onChange={(e) =>
-                  onChangeTtsConfig({ defaultModelId: e.target.value })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Audio Format
-              </label>
-              <select
-                value={ttsConfig.responseFormat}
-                onChange={(e) =>
-                  onChangeTtsConfig({
-                    responseFormat: e.target.value as 'mp3' | 'wav' | 'opus',
-                  })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-              >
-                <option value="mp3">mp3</option>
-                <option value="wav">wav</option>
-                <option value="opus">opus</option>
               </select>
             </div>
           </div>
 
-          {/* Live Endpoint Test */}
+          <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ttsConfig.fallbackToGemini}
+              onChange={(e) =>
+                onChangeTtsConfig({ fallbackToGemini: e.target.checked })
+              }
+              className="accent-amber-500 w-4 h-4"
+            />
+            <span>
+              Si Chatterbox no está encendido o falta CHATTERBOX_URL, usar automáticamente la voz integrada de Gemini como respaldo.
+            </span>
+          </label>
+
+          {/* Live Voice Test */}
           <div className="pt-4 border-t border-slate-800 space-y-3">
             <label className="block text-xs font-medium text-slate-300">
-              Test Endpoint with {activeCharacter.name} ({activeCharacter.voiceId})
+              Probar voz actual de {activeCharacter.name} (
+              {activeCharacter.voiceWavFile || activeCharacter.voiceId})
             </label>
             <div className="flex flex-col sm:flex-row gap-3">
               <input
@@ -345,7 +414,7 @@ export function SettingsView({
                 ) : (
                   <Play className="w-3.5 h-3.5" />
                 )}
-                <span>{testingTts ? 'Testing...' : 'Test Endpoint'}</span>
+                <span>{testingTts ? 'Generando...' : 'Probar voz'}</span>
               </button>
             </div>
 
@@ -370,11 +439,11 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Arbitrary Chat Model Configuration */}
+        {/* Chat Model Configuration */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Cpu className="w-4 h-4 text-amber-400" />
-            <span>Chat Model Provider</span>
+            <span>Modelo de Chat</span>
           </div>
 
           <div className="inline-flex items-center gap-1 p-1 bg-[#0d1117] border border-slate-800 rounded-lg">
@@ -387,7 +456,7 @@ export function SettingsView({
                   : 'text-slate-300 hover:text-slate-100'
               }`}
             >
-              Built-in Model (Gemini)
+              Modelo integrado (Gemini)
             </button>
             <button
               type="button"
@@ -398,7 +467,7 @@ export function SettingsView({
                   : 'text-slate-300 hover:text-slate-100'
               }`}
             >
-              Arbitrary OpenAI-Compatible Endpoint
+              Servidor OpenAI / Ollama externo
             </button>
           </div>
 
@@ -406,7 +475,7 @@ export function SettingsView({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Model
+                  Modelo Gemini
                 </label>
                 <select
                   value={chatConfig.geminiModel}
@@ -419,14 +488,14 @@ export function SettingsView({
                   }
                   className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
                 >
-                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (Default)</option>
-                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Fast Lite)</option>
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (Principal)</option>
+                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Rápido)</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Context Window Depth (messages)
+                  Memoria de mensajes recientes
                 </label>
                 <input
                   type="number"
@@ -443,113 +512,45 @@ export function SettingsView({
               </div>
             </div>
           ) : (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    OpenAI-Compatible Base URL
-                  </label>
-                  <input
-                    type="url"
-                    value={chatConfig.customBaseUrl}
-                    onChange={(e) =>
-                      onChangeChatConfig({ customBaseUrl: e.target.value })
-                    }
-                    placeholder={
-                      serverInfo?.defaultCustomBaseUrl ||
-                      'https://openrouter.ai/api/v1'
-                    }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Arbitrary Model Name
-                  </label>
-                  <input
-                    type="text"
-                    value={chatConfig.customModel}
-                    onChange={(e) =>
-                      onChangeChatConfig({ customModel: e.target.value })
-                    }
-                    placeholder={
-                      serverInfo?.defaultCustomModel ||
-                      'meta-llama/llama-3.3-70b-instruct'
-                    }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  URL Base OpenAI-compatible
+                </label>
+                <input
+                  type="url"
+                  value={chatConfig.customBaseUrl}
+                  onChange={(e) =>
+                    onChangeChatConfig({ customBaseUrl: e.target.value })
+                  }
+                  placeholder={
+                    serverInfo?.defaultCustomBaseUrl ||
+                    'http://127.0.0.1:11434/v1'
+                  }
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Temperature
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={2}
-                    step={0.05}
-                    value={chatConfig.temperature}
-                    onChange={(e) =>
-                      onChangeChatConfig({
-                        temperature: Number(e.target.value),
-                      })
-                    }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Max Tokens
-                  </label>
-                  <input
-                    type="number"
-                    min={64}
-                    max={4096}
-                    step={32}
-                    value={chatConfig.maxTokens}
-                    onChange={(e) =>
-                      onChangeChatConfig({
-                        maxTokens: Number(e.target.value),
-                      })
-                    }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Context Depth
-                  </label>
-                  <input
-                    type="number"
-                    min={4}
-                    max={60}
-                    value={chatConfig.contextDepth}
-                    onChange={(e) =>
-                      onChangeChatConfig({
-                        contextDepth: Math.min(60, Math.max(4, Number(e.target.value) || 20)),
-                      })
-                    }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Nombre del modelo
+                </label>
+                <input
+                  type="text"
+                  value={chatConfig.customModel}
+                  onChange={(e) =>
+                    onChangeChatConfig({ customModel: e.target.value })
+                  }
+                  placeholder={serverInfo?.defaultCustomModel || 'llama3.1'}
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                />
               </div>
-              <p className="text-xs text-slate-400">
-                Authentication credentials for custom endpoints are read from server
-                environment variables (<span className="font-mono-tabular text-slate-300">CUSTOM_CHAT_API_KEY</span> and{' '}
-                <span className="font-mono-tabular text-slate-300">TTS_API_KEY</span>) in Render.
-              </p>
             </div>
           )}
 
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Global Roleplay System Prompt
+              Regla general del rol (System Prompt)
             </label>
             <textarea
               value={chatConfig.globalSystemPrompt}
@@ -560,68 +561,31 @@ export function SettingsView({
               className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
             />
           </div>
-        </section>
 
-        {/* Render & Classic SillyTavern Port 8000 Info */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Server className="w-4 h-4 text-amber-400" />
-            <span>Port 8000 Browser Launch & Render Deployment</span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-            <div className="rounded-lg border border-slate-800 bg-[#0d1117] p-4 space-y-1.5">
-              <div className="font-semibold text-slate-200">
-                Mobile &amp; Port 8000 Connection
-              </div>
-              <p className="font-mono-tabular text-slate-400">
-                Mobile (Render): <span className="text-amber-300">https://your-app.onrender.com</span>
-              </p>
-              <p className="font-mono-tabular text-slate-400">
-                Termux (Same Phone): <span className="text-slate-200">http://127.0.0.1:8000</span>
-              </p>
-              {serverInfo?.lanUrls && serverInfo.lanUrls.length > 0 && (
-                <p className="font-mono-tabular text-slate-400">
-                  Wi-Fi LAN: <span className="text-slate-200">{serverInfo.lanUrls[0]}</span>
-                </p>
-              )}
-              <p className="font-mono-tabular text-slate-400">
-                TTS Bridge: <span className="text-slate-200">/v1/audio/speech</span>
-              </p>
+          <div className="pt-3 border-t border-slate-800 flex flex-wrap gap-6 text-xs text-slate-300 font-mono-tabular">
+            <div className="flex items-center gap-2">
+              <CheckCircle2
+                className={`w-3.5 h-3.5 ${
+                  serverInfo?.hasGeminiKey ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>GEMINI_API_KEY</span>
             </div>
-
-            <div className="rounded-lg border border-slate-800 bg-[#0d1117] p-4 space-y-1.5">
-              <div className="font-semibold text-slate-200">Server Environment Variables</div>
-              <div className="flex items-center gap-2 text-slate-300 font-mono-tabular">
-                <CheckCircle2
-                  className={`w-3.5 h-3.5 ${
-                    serverInfo?.hasGeminiKey ? 'text-emerald-400' : 'text-slate-500'
-                  }`}
-                />
-                <span>GEMINI_API_KEY</span>
-              </div>
-              <div className="flex items-center gap-2 text-slate-300 font-mono-tabular">
-                <CheckCircle2
-                  className={`w-3.5 h-3.5 ${
-                    serverInfo?.hasElevenLabsKey
-                      ? 'text-emerald-400'
-                      : 'text-slate-500'
-                  }`}
-                />
-                <span>ELEVENLABS_API_KEY</span>
-              </div>
-              <div className="flex items-center gap-2 text-slate-300 font-mono-tabular">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span>TTS_ENDPOINT_URL</span>
-              </div>
-              <div className="flex items-center gap-2 text-slate-300 font-mono-tabular">
-                <CheckCircle2
-                  className={`w-3.5 h-3.5 ${
-                    serverInfo?.hasCustomChatKey ? 'text-emerald-400' : 'text-slate-500'
-                  }`}
-                />
-                <span>CUSTOM_CHAT_BASE_URL · CUSTOM_CHAT_MODEL</span>
-              </div>
+            <div className="flex items-center gap-2">
+              <CheckCircle2
+                className={`w-3.5 h-3.5 ${
+                  serverInfo?.hasChatterboxUrl ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>CHATTERBOX_URL</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <CheckCircle2
+                className={`w-3.5 h-3.5 ${
+                  serverInfo?.hasCustomChatKey ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>CUSTOM_CHAT_API_KEY</span>
             </div>
           </div>
         </section>

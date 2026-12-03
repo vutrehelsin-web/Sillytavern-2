@@ -9,7 +9,6 @@ import fs from 'node:fs';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
@@ -17,8 +16,64 @@ const PORT = process.argv.includes('--port=8000')
   ? 8000
   : Number(process.env.PORT) || (IS_PROD ? 8000 : 3000);
 
-const DEFAULT_TTS_ENDPOINT =
-  process.env.TTS_ENDPOINT_URL?.trim() || 'gemini';
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
+const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
+
+function ensureDataDirs(): void {
+  fs.mkdirSync(VOICES_DIR, { recursive: true });
+}
+
+function sanitizeWavFilename(raw: string): string {
+  const base = path.basename(raw.trim()).replace(/\.wav$/i, '');
+  const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return `${clean || 'voz'}.wav`;
+}
+
+function listWavVoices(): Array<{
+  filename: string;
+  sizeBytes: number;
+  updatedAt: string;
+  url: string;
+}> {
+  ensureDataDirs();
+  const files = fs.readdirSync(VOICES_DIR, { withFileTypes: true });
+  return files
+    .filter((f) => f.isFile() && f.name.toLowerCase().endsWith('.wav'))
+    .map((f) => {
+      const full = path.join(VOICES_DIR, f.name);
+      const stat = fs.statSync(full);
+      return {
+        filename: f.name,
+        sizeBytes: stat.size,
+        updatedAt: stat.mtime.toISOString(),
+        url: `/api/wav-voices/file/${encodeURIComponent(f.name)}`,
+      };
+    })
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+function getConfiguredChatterboxUrl(): string {
+  const explicit = process.env.CHATTERBOX_URL?.trim();
+  if (explicit) return explicit;
+  const legacy = process.env.TTS_ENDPOINT_URL?.trim() || '';
+  if (legacy.startsWith('http://') || legacy.startsWith('https://')) {
+    return legacy;
+  }
+  return '';
+}
+
+function getDefaultTtsEngine(): 'chatterbox' | 'gemini' | 'custom' {
+  const raw = (process.env.TTS_ENDPOINT_URL || '').trim().toLowerCase();
+  if (raw === 'gemini' || raw === 'native') return 'gemini';
+  if (raw === 'chatterbox' || process.env.CHATTERBOX_URL?.trim()) {
+    return 'chatterbox';
+  }
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return 'chatterbox';
+  }
+  return getGeminiClient() ? 'gemini' : 'chatterbox';
+}
 
 interface GeminiVoiceProfile {
   id: string;
@@ -30,36 +85,35 @@ interface GeminiVoiceProfile {
 
 const GEMINI_TTS_VOICES: GeminiVoiceProfile[] = [
   {
-    id: 'valentina-ar',
-    name: 'Valentina Gómez',
-    region: 'Buenos Aires (Rioplatense)',
-    baseVoice: 'Kore',
-    style:
-      'Warm, empathetic 28-year-old Argentine woman from Buenos Aires. Natural porteña cadence, reassuring smile in voice, crisp articulation.',
-  },
-  {
     id: 'camila-ar',
     name: 'Camila Pereyra',
-    region: 'Buenos Aires (Rioplatense)',
+    region: 'Buenos Aires / Litoral (Argentina)',
     baseVoice: 'Zephyr',
     style:
-      'Composed, articulate 32-year-old Argentine woman from Buenos Aires. Natural Rioplatense voseo, warm expressive tone, balanced breath control.',
+      'Cálida, natural y expresiva mujer argentina. Habla con voseo rioplatense fluido, ritmo cercano y natural.',
+  },
+  {
+    id: 'valentina-ar',
+    name: 'Valentina Gómez',
+    region: 'Buenos Aires (Argentina)',
+    baseVoice: 'Kore',
+    style:
+      'Voz femenina argentina cálida y empática, articulación clara y entonación cercana.',
   },
   {
     id: 'lucia-ar',
     name: 'Lucía Ferreyra',
-    region: 'Córdoba',
+    region: 'Córdoba (Argentina)',
     baseVoice: 'Zephyr',
     style:
-      'Bright, engaging 26-year-old Argentine woman with gentle Cordobesa melodic intonation. Upbeat, natural conversational delivery.',
+      'Voz femenina argentina luminosa y conversacional con leve tonada cordobesa.',
   },
   {
     id: 'sofia-ar',
     name: 'Sofía Benítez',
-    region: 'Rosario',
+    region: 'Rosario (Argentina)',
     baseVoice: 'Kore',
-    style:
-      'Patient, structured 34-year-old Argentine woman from Rosario. Measured pauses and warm clarity.',
+    style: 'Voz femenina serena y clara con cadencia pausada.',
   },
   {
     id: 'julieta-misiones-ar',
@@ -67,23 +121,7 @@ const GEMINI_TTS_VOICES: GeminiVoiceProfile[] = [
     region: 'Posadas (Misiones)',
     baseVoice: 'Kore',
     style:
-      'Warm, calm 27-year-old Argentine woman from Posadas, Misiones. Soft melodic NEA Litoral inflection, gentle approachable cadence.',
-  },
-  {
-    id: 'clone-qa-palermo',
-    name: 'Agustina (Palermo)',
-    region: 'Buenos Aires (Rioplatense)',
-    baseVoice: 'Kore',
-    style:
-      'Soft-spoken 30-year-old woman from Palermo, Buenos Aires. Intimate microphone proximity, calm Rioplatense voseo.',
-  },
-  {
-    id: 'clone-qa-ivr',
-    name: 'Micaela (Locución)',
-    region: 'Buenos Aires (Rioplatense)',
-    baseVoice: 'Zephyr',
-    style:
-      'Clear Argentine voice actor with neutral-warm tone, crisp enunciation, and studio clarity.',
+      'Voz femenina cálida y cercana de Posadas, Misiones, entonación suave del litoral.',
   },
 ];
 
@@ -93,14 +131,6 @@ const GEMINI_PREBUILT_ALIASES: Record<string, GeminiVoiceProfile['baseVoice']> =
   puck: 'Puck',
   charon: 'Charon',
   fenrir: 'Fenrir',
-  rachel: 'Kore',
-  valeria: 'Kore',
-  bella: 'Zephyr',
-  barbie: 'Zephyr',
-  elli: 'Zephyr',
-  adam: 'Charon',
-  antoni: 'Puck',
-  josh: 'Fenrir',
 };
 
 function resolveGeminiVoice(rawVoice: string): {
@@ -118,14 +148,12 @@ function resolveGeminiVoice(rawVoice: string): {
   if (alias) {
     return {
       voiceName: alias,
-      style:
-        'Natural, expressive, emotionally grounded voice matching the language and tone of the text.',
+      style: 'Voz natural y expresiva acorde al idioma del texto.',
     };
   }
   return {
     voiceName: 'Zephyr',
-    style:
-      'Warm, natural Argentine Rioplatense woman speaking expressively in the language of the text.',
+    style: 'Voz femenina argentina natural, cálida y expresiva.',
   };
 }
 
@@ -149,6 +177,37 @@ function ensureWavBuffer(buf: Buffer, mimeType?: string): Buffer {
   header.write('data', 36);
   header.writeUInt32LE(buf.length, 40);
   return Buffer.concat([header, buf]);
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function getGeminiTtsClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
 }
 
 async function runGeminiTtsModel(params: {
@@ -187,7 +246,7 @@ async function runGeminiTtsModel(params: {
   const inlinePart =
     response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
   if (!inlinePart?.data) {
-    throw new Error('Gemini TTS returned no audio data.');
+    throw new Error('Gemini TTS no devolvió datos de audio.');
   }
   const rawBuffer = Buffer.from(inlinePart.data, 'base64');
   return {
@@ -199,15 +258,15 @@ async function runGeminiTtsModel(params: {
 async function synthesizeGeminiSpeech(params: {
   text: string;
   voice: string;
-  model: string;
+  model?: string;
 }): Promise<{ audioBuffer: Buffer; modelUsed: string }> {
   const ai = getGeminiTtsClient();
   if (!ai) {
     throw new Error(
-      'GEMINI_API_KEY is not configured on the server for Native Gemini TTS.'
+      'GEMINI_API_KEY no está configurada en el servidor para la voz integrada.'
     );
   }
-  const requested = params.model.trim();
+  const requested = (params.model || '').trim();
   const explicitPreviewModels = new Set([
     'gemini-2.5-flash-preview-tts',
     'gemini-2.5-pro-preview-tts',
@@ -250,180 +309,147 @@ async function synthesizeGeminiSpeech(params: {
   }
 }
 
-const ELEVENLABS_VOICE_ALIASES: Record<string, string> = {
-  rachel: '21m00Tcm4TlvDq8ikWAM',
-  bella: 'EXAVITQu4vr4xnSDxMaL',
-  elli: 'MF3mGyEYCl7XYWbV9V6O',
-  adam: 'pNInz6obpgDQGcFmaJgB',
-  antoni: 'ErXwobaYiN019PkySvjV',
-  josh: 'TxGEqnHWrfWFTfGW9XjX',
-  george: 'JBFqnCBsd6RMkjVDRZzb',
-  'camila-ar': 'EXAVITQu4vr4xnSDxMaL',
-  'valentina-ar': '21m00Tcm4TlvDq8ikWAM',
-  'lucia-ar': 'EXAVITQu4vr4xnSDxMaL',
-  'sofia-ar': '21m00Tcm4TlvDq8ikWAM',
-  'julieta-misiones-ar': '21m00Tcm4TlvDq8ikWAM',
-  'clone-qa-palermo': '21m00Tcm4TlvDq8ikWAM',
-  'clone-qa-ivr': 'EXAVITQu4vr4xnSDxMaL',
-  kore: '21m00Tcm4TlvDq8ikWAM',
-  zephyr: 'EXAVITQu4vr4xnSDxMaL',
-  puck: 'ErXwobaYiN019PkySvjV',
-  charon: 'pNInz6obpgDQGcFmaJgB',
-  fenrir: 'TxGEqnHWrfWFTfGW9XjX',
-};
-
-function resolveElevenLabsVoiceId(rawVoice: string): string {
-  const trimmed = rawVoice.trim();
-  const alias = ELEVENLABS_VOICE_ALIASES[trimmed.toLowerCase()];
-  return alias || trimmed || 'JBFqnCBsd6RMkjVDRZzb';
-}
-
-function getElevenLabsClient(): ElevenLabsClient | null {
-  const apiKey =
-    process.env.ELEVENLABS_API_KEY?.trim() ||
-    process.env.TTS_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_ELEVENLABS_API_KEY') {
-    return null;
-  }
-  return new ElevenLabsClient({ apiKey });
-}
-
-async function synthesizeElevenLabsSpeech(params: {
+async function synthesizeChatterboxSpeech(params: {
+  endpointUrl: string;
   text: string;
   voice: string;
-  model: string;
-  responseFormat: string;
-  stability?: number;
-  similarityBoost?: number;
+  voiceWavFile?: string;
+  exaggeration?: number;
+  cfgWeight?: number;
   speed?: number;
-}): Promise<{ audioBuffer: Buffer; mimeType: string; modelUsed: string; voiceIdUsed: string }> {
-  const client = getElevenLabsClient();
-  if (!client) {
+}): Promise<{ audioBuffer: Buffer; contentType: string; wavUsed: string }> {
+  const trustedEnv = getConfiguredChatterboxUrl();
+  const validated = await validateExternalUrl(params.endpointUrl, trustedEnv);
+  const baseStr = validated.toString().replace(/\/+$/, '');
+
+  let wavBuffer: Buffer | null = null;
+  let wavName = '';
+  if (params.voiceWavFile?.trim()) {
+    const safeName = sanitizeWavFilename(params.voiceWavFile);
+    const wavPath = path.join(VOICES_DIR, safeName);
+    if (fs.existsSync(wavPath)) {
+      wavBuffer = fs.readFileSync(wavPath);
+      wavName = safeName;
+    }
+  }
+
+  const ttsApiKey = process.env.TTS_API_KEY?.trim() || '';
+  const authHeaders: Record<string, string> = {};
+  if (ttsApiKey) {
+    authHeaders.Authorization = `Bearer ${ttsApiKey}`;
+    authHeaders['x-api-key'] = ttsApiKey;
+  }
+
+  const exaggeration =
+    typeof params.exaggeration === 'number'
+      ? Math.min(1.5, Math.max(0.1, params.exaggeration))
+      : 0.5;
+  const cfgWeight =
+    typeof params.cfgWeight === 'number'
+      ? Math.min(1.0, Math.max(0.1, params.cfgWeight))
+      : 0.5;
+  const speed =
+    typeof params.speed === 'number'
+      ? Math.min(1.5, Math.max(0.6, params.speed))
+      : 1.0;
+
+  const isOpenAiSpeechPath = baseStr.endsWith('/v1/audio/speech');
+  const isExplicitTtsPath =
+    baseStr.endsWith('/tts') || baseStr.endsWith('/synthesize');
+
+  const tryMultipartTts = async (target: string): Promise<globalThis.Response> => {
+    const form = new FormData();
+    form.set('text', params.text);
+    form.set('text_input', params.text);
+    form.set('exaggeration', String(exaggeration));
+    form.set('cfg_weight', String(cfgWeight));
+    form.set('speed_factor', String(speed));
+    if (wavBuffer && wavName) {
+      const arrayBuf = wavBuffer.buffer.slice(
+        wavBuffer.byteOffset,
+        wavBuffer.byteOffset + wavBuffer.byteLength
+      ) as ArrayBuffer;
+      const blob = new Blob([arrayBuf], { type: 'audio/wav' });
+      form.set('audio_prompt', blob, wavName);
+      form.set('voice_file', blob, wavName);
+    } else if (params.voice) {
+      form.set('voice', params.voice);
+    }
+
+    return fetch(target, {
+      method: 'POST',
+      headers: {
+        ...authHeaders,
+        Accept: 'audio/wav, audio/mpeg, audio/*',
+      },
+      body: form,
+      signal: AbortSignal.timeout(90000),
+    });
+  };
+
+  const tryJsonSpeech = async (target: string): Promise<globalThis.Response> => {
+    const payload: Record<string, unknown> = {
+      input: params.text,
+      text: params.text,
+      voice: wavName || params.voice || 'camila-ar',
+      exaggeration,
+      cfg_weight: cfgWeight,
+      speed,
+      response_format: 'wav',
+    };
+    if (wavBuffer) {
+      payload.audio_prompt_base64 = wavBuffer.toString('base64');
+      payload.voice_wav_filename = wavName;
+    }
+
+    return fetch(target, {
+      method: 'POST',
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+        Accept: 'audio/wav, audio/mpeg, audio/*',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(90000),
+    });
+  };
+
+  let upstream: globalThis.Response;
+  if (isOpenAiSpeechPath) {
+    upstream = await tryJsonSpeech(baseStr);
+  } else if (isExplicitTtsPath) {
+    upstream = await tryMultipartTts(baseStr);
+    if (upstream.status === 415 || upstream.status === 422 || upstream.status === 400) {
+      const retry = await tryJsonSpeech(baseStr);
+      if (retry.ok) upstream = retry;
+    }
+  } else {
+    upstream = await tryMultipartTts(`${baseStr}/tts`);
+    if (upstream.status === 404 || upstream.status === 405) {
+      upstream = await tryJsonSpeech(`${baseStr}/v1/audio/speech`);
+    }
+  }
+
+  if (!upstream.ok) {
+    const errText = await upstream.text().catch(() => '');
     throw new Error(
-      'ELEVENLABS_API_KEY is not configured on the server for ElevenLabs TTS.'
+      `Chatterbox devolvió HTTP ${upstream.status}${errText ? `: ${errText.slice(0, 300)}` : ''}`
     );
   }
 
-  const voiceId = resolveElevenLabsVoiceId(params.voice);
-  const requestedModel = params.model.trim();
-  const modelId =
-    requestedModel && !requestedModel.startsWith('gemini-')
-      ? requestedModel
-      : 'eleven_v4';
+  const contentType = upstream.headers.get('content-type') || 'audio/wav';
+  if (contentType.includes('text/html')) {
+    throw new Error(
+      'La URL de Chatterbox devolvió HTML en lugar de audio. Verifica la URL del servicio.'
+    );
+  }
 
-  const fmt = params.responseFormat.trim().toLowerCase();
-  const outputFormat =
-    fmt === 'wav'
-      ? 'wav_24000'
-      : fmt === 'opus'
-        ? 'opus_48000_128'
-        : 'mp3_44100_128';
-  const mimeType =
-    fmt === 'wav'
-      ? 'audio/wav'
-      : fmt === 'opus'
-        ? 'audio/ogg'
-        : 'audio/mpeg';
-
-  const audioStream = await client.textToSpeech.convert(voiceId, {
-    text: params.text,
-    modelId,
-    outputFormat,
-    voiceSettings: {
-      stability:
-        typeof params.stability === 'number'
-          ? Math.min(1, Math.max(0, params.stability))
-          : 0.55,
-      similarityBoost:
-        typeof params.similarityBoost === 'number'
-          ? Math.min(1, Math.max(0, params.similarityBoost))
-          : 0.78,
-      speed:
-        typeof params.speed === 'number'
-          ? Math.min(1.2, Math.max(0.7, params.speed))
-          : 1.0,
-    },
-  });
-
-  const arrayBuffer = await new globalThis.Response(audioStream).arrayBuffer();
+  const audioBuffer = Buffer.from(await upstream.arrayBuffer());
   return {
-    audioBuffer: Buffer.from(arrayBuffer),
-    mimeType,
-    modelUsed: modelId,
-    voiceIdUsed: voiceId,
+    audioBuffer,
+    contentType: contentType.includes('audio') ? contentType : 'audio/wav',
+    wavUsed: wavName || params.voice || 'default',
   };
-}
-
-function extractElevenLabsErrorInfo(err: unknown): {
-  statusCode: number;
-  code: string;
-  message: string;
-} {
-  const obj =
-    err && typeof err === 'object'
-      ? (err as {
-          statusCode?: unknown;
-          message?: unknown;
-          body?: {
-            detail?: {
-              code?: unknown;
-              status?: unknown;
-              message?: unknown;
-            };
-          };
-        })
-      : null;
-
-  const statusCode =
-    typeof obj?.statusCode === 'number' && obj.statusCode >= 400
-      ? obj.statusCode
-      : 500;
-  const detail = obj?.body?.detail;
-  const code =
-    typeof detail?.code === 'string'
-      ? detail.code
-      : typeof detail?.status === 'string'
-        ? detail.status
-        : '';
-  const detailMessage =
-    typeof detail?.message === 'string' && detail.message.trim()
-      ? detail.message.trim()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-
-  return { statusCode, code, message: detailMessage };
-}
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-function getGeminiTtsClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    apiVersion: 'v1beta',
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
 }
 
 function isPrivateIp(ip: string): boolean {
@@ -466,13 +492,12 @@ async function validateExternalUrl(
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
-    throw new Error('Invalid endpoint URL format.');
+    throw new Error('Formato de URL inválido.');
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Endpoint URL must use http: or https: protocol.');
+    throw new Error('La URL debe empezar con http:// o https://');
   }
 
-  // Allow localhost/internal VPS URLs only when explicitly configured by the server admin in .env
   if (trustedEnvUrl && rawUrl.trim() === trustedEnvUrl.trim()) {
     return parsed;
   }
@@ -484,29 +509,31 @@ async function validateExternalUrl(
     hostname.endsWith('.local') ||
     hostname.endsWith('.internal')
   ) {
-    throw new Error('Localhost and internal hostnames are not permitted.');
+    throw new Error(
+      'Las URLs locales desde el navegador requieren configurarse en CHATTERBOX_URL en el servidor.'
+    );
   }
   if (net.isIP(hostname)) {
     if (isPrivateIp(hostname)) {
-      throw new Error('Private or loopback IP addresses are not permitted.');
+      throw new Error('IP privada no permitida desde el navegador.');
     }
     return parsed;
   }
   try {
     const records = await dns.lookup(hostname, { all: true });
     if (!records.length) {
-      throw new Error('Could not resolve endpoint hostname.');
+      throw new Error('No se pudo resolver el dominio de la URL.');
     }
     for (const record of records) {
       if (isPrivateIp(record.address)) {
-        throw new Error('Endpoint resolves to a private or restricted IP address.');
+        throw new Error('La URL apunta a una IP privada no permitida.');
       }
     }
   } catch (err) {
-    if (err instanceof Error && err.message.includes('not permitted')) {
+    if (err instanceof Error && err.message.includes('no permitida')) {
       throw err;
     }
-    throw new Error('Unable to resolve external endpoint host.');
+    throw new Error('No se pudo resolver el servidor externo.');
   }
   return parsed;
 }
@@ -548,13 +575,15 @@ interface ChatRequestBody {
   continueMode?: boolean;
   character?: IncomingCharacter;
   userPersona?: { name?: string; description?: string };
+  worldName?: string;
+  worldDescription?: string;
   worldInfo?: IncomingLoreEntry[];
   messages?: IncomingMessage[];
 }
 
 function buildSystemInstruction(body: ChatRequestBody): string {
-  const charName = (body.character?.name || 'Character').trim();
-  const userName = (body.userPersona?.name || 'User').trim();
+  const charName = (body.character?.name || 'Personaje').trim();
+  const userName = (body.userPersona?.name || 'admin').trim();
   const parts: string[] = [];
 
   if (body.globalSystemPrompt?.trim()) {
@@ -564,49 +593,74 @@ function buildSystemInstruction(body: ChatRequestBody): string {
     parts.push(applyMacros(body.character.systemPrompt.trim(), charName, userName));
   }
 
-  parts.push(`Character Name: ${charName}`);
+  parts.push(`Nombre del personaje ({{char}}): ${charName}`);
+  parts.push(`Nombre del usuario ({{user}}): ${userName}`);
+
   if (body.character?.description?.trim()) {
     parts.push(
-      `Description:\n${applyMacros(body.character.description.trim(), charName, userName)}`
+      `Descripción:\n${applyMacros(body.character.description.trim(), charName, userName)}`
     );
   }
   if (body.character?.personality?.trim()) {
     parts.push(
-      `Personality:\n${applyMacros(body.character.personality.trim(), charName, userName)}`
+      `Personalidad:\n${applyMacros(body.character.personality.trim(), charName, userName)}`
     );
   }
   if (body.character?.scenario?.trim()) {
     parts.push(
-      `Current Scenario:\n${applyMacros(body.character.scenario.trim(), charName, userName)}`
+      `Escenario actual:\n${applyMacros(body.character.scenario.trim(), charName, userName)}`
     );
   }
   if (body.userPersona?.description?.trim()) {
     parts.push(
-      `About ${userName}:\n${applyMacros(body.userPersona.description.trim(), charName, userName)}`
+      `Sobre ${userName}:\n${applyMacros(body.userPersona.description.trim(), charName, userName)}`
     );
   }
 
+  if (body.worldName?.trim()) {
+    const worldHeader = [`Mundo activo: ${body.worldName.trim()}`];
+    if (body.worldDescription?.trim()) {
+      worldHeader.push(
+        applyMacros(body.worldDescription.trim(), charName, userName)
+      );
+    }
+    parts.push(worldHeader.join('\n'));
+  }
+
   const recentText = (body.messages || [])
-    .slice(-6)
+    .slice(-8)
     .map((m) => m.content.toLowerCase())
     .join('\n');
 
-  const matchedLore = (body.worldInfo || []).filter((entry) => {
-    if (!entry.enabled || !entry.content?.trim()) return false;
-    const keys = (entry.keys || []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+  const enabledEntries = (body.worldInfo || []).filter(
+    (entry) => entry.enabled && entry.content?.trim()
+  );
+
+  // Match keyword-triggered entries AND always include up to 2 foundational world entries if none matched
+  let activeLore = enabledEntries.filter((entry) => {
+    const keys = (entry.keys || [])
+      .map((k) => k.trim().toLowerCase())
+      .filter(Boolean);
     return keys.some((key) => recentText.includes(key));
   });
 
-  if (matchedLore.length > 0) {
-    const loreText = matchedLore
-      .map((e) => `- ${e.name || 'Lore'}: ${applyMacros(e.content || '', charName, userName)}`)
+  if (activeLore.length === 0 && enabledEntries.length > 0) {
+    activeLore = enabledEntries.slice(0, 2);
+  }
+
+  if (activeLore.length > 0) {
+    const loreText = activeLore
+      .map(
+        (e) =>
+          `- ${e.name || 'Dato del mundo'}: ${applyMacros(e.content || '', charName, userName)}`
+      )
       .join('\n');
-    parts.push(`World Info & Lore:\n${loreText}`);
+    parts.push(`Datos del Mundo:\n${loreText}`);
   }
 
   if (body.character?.exampleDialogue?.trim()) {
     parts.push(
-      `Example Dialogue:\n${applyMacros(body.character.exampleDialogue.trim(), charName, userName)}`
+      `Ejemplo de diálogo:\n${applyMacros(body.character.exampleDialogue.trim(), charName, userName)}`
     );
   }
 
@@ -628,7 +682,7 @@ async function handleGeminiChat(
   if (!ai) {
     res.status(503).json({
       error:
-        'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY to your Render environment variables or Settings -> Secrets.',
+        'GEMINI_API_KEY no está configurada en el servidor. Agrégala en Secrets o en las variables de Render.',
     });
     return;
   }
@@ -646,7 +700,7 @@ async function handleGeminiChat(
       role: 'user',
       parts: [
         {
-          text: '(Continue the scene naturally in character without repeating prior lines.)',
+          text: '(Continúa la escena de manera natural en personaje sin repetir líneas anteriores.)',
         },
       ],
     });
@@ -673,7 +727,7 @@ async function handleGeminiChat(
     writeSseEvent(res, { done: true, model: selectedModel });
     res.end();
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Gemini generation failed.';
+    const message = err instanceof Error ? err.message : 'Error al generar respuesta.';
     if (!res.headersSent) {
       res.status(500).json({ error: message });
     } else {
@@ -695,7 +749,7 @@ async function handleCustomChat(
   if (!rawBase) {
     res.status(400).json({
       error:
-        'Custom chat Base URL is missing. Enter an OpenAI-compatible Base URL in Voice & Model settings or set CUSTOM_CHAT_BASE_URL on Render.',
+        'Falta la URL del modelo de chat externo (ej. http://127.0.0.1:11434/v1 o OpenRouter).',
     });
     return;
   }
@@ -708,7 +762,7 @@ async function handleCustomChat(
     );
   } catch (err) {
     res.status(400).json({
-      error: err instanceof Error ? err.message : 'Invalid custom chat endpoint URL.',
+      error: err instanceof Error ? err.message : 'URL del chat inválida.',
     });
     return;
   }
@@ -722,7 +776,10 @@ async function handleCustomChat(
     body.model?.trim() || process.env.CUSTOM_CHAT_MODEL?.trim() || 'gpt-4o-mini';
   const apiKey = process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
 
-  const openAiMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+  const openAiMessages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content: string;
+  }> = [
     { role: 'system', content: systemInstruction },
     ...messages.map((m) => ({
       role: m.role,
@@ -733,7 +790,7 @@ async function handleCustomChat(
   if (continueMode) {
     openAiMessages.push({
       role: 'user',
-      content: '(Continue the scene naturally in character without repeating prior lines.)',
+      content: '(Continúa la escena de manera natural en personaje sin repetir líneas anteriores.)',
     });
   }
 
@@ -766,7 +823,7 @@ async function handleCustomChat(
     if (!upstream.ok) {
       const errText = await upstream.text();
       res.status(upstream.status).json({
-        error: `Custom chat endpoint returned ${upstream.status}: ${errText.slice(0, 300)}`,
+        error: `El servidor de chat devolvió ${upstream.status}: ${errText.slice(0, 300)}`,
       });
       return;
     }
@@ -790,7 +847,7 @@ async function handleCustomChat(
     }
 
     if (!upstream.body) {
-      writeSseEvent(res, { error: 'Empty response stream from custom chat endpoint.' });
+      writeSseEvent(res, { error: 'Stream vacío desde el servidor de chat.' });
       res.end();
       return;
     }
@@ -813,7 +870,10 @@ async function handleCustomChat(
         if (dataPart === '[DONE]') continue;
         try {
           const parsed = JSON.parse(dataPart) as {
-            choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+            choices?: Array<{
+              delta?: { content?: string };
+              message?: { content?: string };
+            }>;
           };
           const token =
             parsed.choices?.[0]?.delta?.content ??
@@ -823,7 +883,7 @@ async function handleCustomChat(
             writeSseEvent(res, { token });
           }
         } catch {
-          // Ignore partial or non-JSON SSE keepalives
+          // Ignore keepalive chunks
         }
       }
     }
@@ -832,7 +892,7 @@ async function handleCustomChat(
     res.end();
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : 'Failed to reach custom chat endpoint.';
+      err instanceof Error ? err.message : 'No se pudo conectar al modelo de chat.';
     if (!res.headersSent) {
       res.status(502).json({ error: message });
     } else {
@@ -842,33 +902,11 @@ async function handleCustomChat(
   }
 }
 
-async function postTtsPayload(
-  targetUrl: string,
-  payload: Record<string, unknown>,
-  ttsApiKey: string
-): Promise<globalThis.Response> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'audio/mpeg, audio/wav, audio/*, application/json',
-  };
-  if (ttsApiKey) {
-    headers.Authorization = `Bearer ${ttsApiKey}`;
-    headers['xi-api-key'] = ttsApiKey;
-  }
-
-  return fetch(targetUrl, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    redirect: 'manual',
-    signal: AbortSignal.timeout(60000),
-  });
-}
-
 async function startServer(): Promise<void> {
+  ensureDataDirs();
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   const configuredOrigins = new Set(
     (process.env.ALLOWED_ORIGINS || '*')
@@ -904,7 +942,7 @@ async function startServer(): Promise<void> {
     const origin = req.headers.origin;
     if (configuredOrigins.has('*')) {
       res.setHeader('Access-Control-Allow-Origin', origin || '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
         'Content-Type, Authorization, x-api-key'
@@ -915,7 +953,7 @@ async function startServer(): Promise<void> {
     }
     if (isAllowedBridgeCorsOrigin(origin) && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
         'Content-Type, Authorization, x-api-key'
@@ -927,26 +965,144 @@ async function startServer(): Promise<void> {
 
   const sendHealth = (req: Request, res: Response): void => {
     applyBridgeCors(req, res);
+    const chatterboxUrl = getConfiguredChatterboxUrl();
     res.json({
       ok: true,
       service: 'sillytavern-voice',
       node: process.version,
       hasGeminiKey: Boolean(getGeminiClient()),
-      hasElevenLabsKey: Boolean(getElevenLabsClient()),
+      hasChatterboxUrl: Boolean(chatterboxUrl),
+      chatterboxUrlConfigured: chatterboxUrl,
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
-      defaultTtsEndpoint: DEFAULT_TTS_ENDPOINT,
+      defaultTtsEngine: getDefaultTtsEngine(),
       defaultVoice: process.env.DEFAULT_VOICE?.trim() || 'camila-ar',
+      wavCount: listWavVoices().length,
     });
   };
 
   app.get('/health', sendHealth);
   app.get('/api/health', sendHealth);
 
+  // Unified Workspace JSON persistence (1 single file on server)
+  app.get('/api/workspace', (_req: Request, res: Response) => {
+    try {
+      if (!fs.existsSync(WORKSPACE_FILE)) {
+        res.json({ workspace: null });
+        return;
+      }
+      const raw = fs.readFileSync(WORKSPACE_FILE, 'utf-8');
+      res.json({ workspace: JSON.parse(raw) });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo leer workspace.json',
+      });
+    }
+  });
+
+  app.put('/api/workspace', (req: Request, res: Response) => {
+    try {
+      ensureDataDirs();
+      const body = req.body;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'El cuerpo del workspace JSON es inválido.' });
+        return;
+      }
+      fs.writeFileSync(WORKSPACE_FILE, JSON.stringify(body, null, 2), 'utf-8');
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo guardar workspace.json',
+      });
+    }
+  });
+
+  app.delete('/api/workspace', (_req: Request, res: Response) => {
+    try {
+      if (fs.existsSync(WORKSPACE_FILE)) {
+        fs.unlinkSync(WORKSPACE_FILE);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo borrar workspace.json',
+      });
+    }
+  });
+
+  // Chatterbox WAV voice reference library
+  app.get('/api/wav-voices', (_req: Request, res: Response) => {
+    try {
+      res.json({ voices: listWavVoices() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Error listando archivos .wav',
+      });
+    }
+  });
+
+  app.post('/api/wav-voices/upload', (req: Request, res: Response) => {
+    try {
+      ensureDataDirs();
+      const body = (req.body || {}) as { filename?: string; base64?: string };
+      if (!body.base64 || typeof body.base64 !== 'string') {
+        res.status(400).json({ error: 'Falta el contenido base64 del archivo .wav.' });
+        return;
+      }
+      const cleanedBase64 = body.base64.replace(/^data:[^;]+;base64,/, '').trim();
+      const buf = Buffer.from(cleanedBase64, 'base64');
+      if (buf.length < 100) {
+        res.status(400).json({ error: 'El archivo .wav está vacío o es demasiado corto.' });
+        return;
+      }
+      if (buf.length > 20 * 1024 * 1024) {
+        res.status(400).json({ error: 'El archivo .wav supera el límite de 20 MB.' });
+        return;
+      }
+
+      const filename = sanitizeWavFilename(body.filename || 'voz.wav');
+      const fullPath = path.join(VOICES_DIR, filename);
+      fs.writeFileSync(fullPath, buf);
+
+      const stat = fs.statSync(fullPath);
+      res.json({
+        filename,
+        sizeBytes: stat.size,
+        updatedAt: stat.mtime.toISOString(),
+        url: `/api/wav-voices/file/${encodeURIComponent(filename)}`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Error al guardar el archivo .wav.',
+      });
+    }
+  });
+
+  app.get('/api/wav-voices/file/:filename', (req: Request, res: Response) => {
+    const filename = sanitizeWavFilename(req.params.filename || '');
+    const fullPath = path.join(VOICES_DIR, filename);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Archivo .wav no encontrado.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'audio/wav');
+    res.sendFile(fullPath);
+  });
+
+  app.delete('/api/wav-voices/:filename', (req: Request, res: Response) => {
+    const filename = sanitizeWavFilename(req.params.filename || '');
+    const fullPath = path.join(VOICES_DIR, filename);
+    if (fs.existsSync(fullPath)) {
+      fs.unlinkSync(fullPath);
+    }
+    res.json({ ok: true });
+  });
+
   app.get('/api/voices', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
     res.json({
       voices: GEMINI_TTS_VOICES,
+      wavVoices: listWavVoices(),
       prebuiltVoices: ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir'],
     });
   });
@@ -992,12 +1148,15 @@ async function startServer(): Promise<void> {
   };
 
   app.get('/api/config', (_req: Request, res: Response) => {
+    const chatterboxUrl = getConfiguredChatterboxUrl();
     res.json({
       hasGeminiKey: Boolean(getGeminiClient()),
-      hasElevenLabsKey: Boolean(getElevenLabsClient()),
+      hasChatterboxUrl: Boolean(chatterboxUrl),
+      chatterboxUrlConfigured: chatterboxUrl,
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
-      defaultTtsEndpoint: DEFAULT_TTS_ENDPOINT,
+      defaultTtsEngine: getDefaultTtsEngine(),
+      defaultTtsEndpoint: chatterboxUrl,
       defaultCustomBaseUrl: process.env.CUSTOM_CHAT_BASE_URL?.trim() || '',
       defaultCustomModel: process.env.CUSTOM_CHAT_MODEL?.trim() || '',
       lanUrls: getLanUrls(),
@@ -1040,117 +1199,61 @@ async function startServer(): Promise<void> {
     }
 
     const body = (req.body || {}) as {
+      engineMode?: 'chatterbox' | 'gemini' | 'custom';
       endpointUrl?: string;
+      fallbackToGemini?: boolean;
       text?: string;
       input?: string;
       voice?: string;
+      voiceWavFile?: string;
       model?: string;
       speed?: number;
-      stability?: number;
-      similarityBoost?: number;
+      exaggeration?: number;
+      cfgWeight?: number;
       responseFormat?: string;
-      response_format?: string;
-      payloadMode?: 'auto' | 'openai' | 'elevenlabs' | 'gemini';
     };
 
     const rawText = typeof body.text === 'string' ? body.text : body.input;
     const text = typeof rawText === 'string' ? rawText.trim() : '';
     if (!text) {
-      res.status(400).json({ error: 'Text is required for speech synthesis.' });
+      res.status(400).json({ error: 'Se requiere texto para generar la voz.' });
       return;
     }
     if (text.length > 5000) {
-      res.status(400).json({ error: 'Text exceeds 5000 character limit.' });
+      res.status(400).json({ error: 'El texto supera el límite de 5000 caracteres.' });
       return;
     }
 
-    const rawEndpoint = body.endpointUrl?.trim() || DEFAULT_TTS_ENDPOINT;
     const voice = (
       body.voice ||
       process.env.DEFAULT_VOICE?.trim() ||
       'camila-ar'
     ).trim();
-    const model = (body.model || '').trim();
-    const payloadMode = body.payloadMode || 'auto';
-    const isExternalHttpUrl =
-      rawEndpoint.startsWith('http://') || rawEndpoint.startsWith('https://');
-    const useNativeElevenLabs =
-      rawEndpoint.toLowerCase() === 'elevenlabs' ||
-      rawEndpoint.toLowerCase() === 'native-elevenlabs' ||
-      (payloadMode === 'elevenlabs' && !isExternalHttpUrl);
-    const useNativeGemini =
-      !useNativeElevenLabs &&
-      (rawEndpoint.toLowerCase() === 'gemini' ||
-        rawEndpoint.toLowerCase() === 'native' ||
-        (payloadMode === 'gemini' && !isExternalHttpUrl));
+    const fallbackToGemini = body.fallbackToGemini !== false;
+    const configuredChatterbox = getConfiguredChatterboxUrl();
+    const rawEndpoint = body.endpointUrl?.trim() || configuredChatterbox;
 
-    if (useNativeElevenLabs) {
-      const startMs = Date.now();
-      try {
-        const { audioBuffer, mimeType, modelUsed, voiceIdUsed } =
-          await synthesizeElevenLabsSpeech({
-            text,
-            voice,
-            model: model || 'eleven_v4',
-            responseFormat: body.responseFormat || body.response_format || 'mp3',
-            stability: body.stability,
-            similarityBoost: body.similarityBoost,
-            speed: body.speed,
-          });
-        res.setHeader('Content-Type', mimeType);
-        res.setHeader('X-TTS-Engine', modelUsed);
-        res.setHeader('X-TTS-Voice-Id', voiceIdUsed);
-        res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
-        res.send(audioBuffer);
-      } catch (err) {
-        const info = extractElevenLabsErrorInfo(err);
-        const canFallbackToGemini =
-          Boolean(getGeminiClient()) &&
-          (info.statusCode === 401 ||
-            info.statusCode === 402 ||
-            info.statusCode === 403 ||
-            info.statusCode === 429);
-
-        console.warn(
-          `[TTS][ElevenLabs] ${info.statusCode}${info.code ? ` (${info.code})` : ''}: ${info.message}`
-        );
-
-        if (canFallbackToGemini) {
-          try {
-            const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
-              text,
-              voice,
-              model: 'gemini-3.8-flash-lite-tts',
-            });
-            const rawWarning = `ElevenLabs ${info.statusCode}${info.code ? ` (${info.code})` : ''}: ${info.message} - Using Gemini TTS fallback.`;
-            const safeWarning = rawWarning.replace(/[^\x20-\x7E]/g, ' ').slice(0, 240);
-            res.setHeader('Content-Type', 'audio/wav');
-            res.setHeader('X-TTS-Engine', modelUsed);
-            res.setHeader('X-TTS-Fallback', 'elevenlabs->gemini');
-            res.setHeader('X-TTS-Warning', safeWarning);
-            res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
-            res.send(audioBuffer);
-            return;
-          } catch (fallbackErr) {
-            console.error('[TTS Error][ElevenLabs->Gemini Fallback]', fallbackErr);
-          }
-        }
-
-        res.status(info.statusCode).json({
-          code: info.code || 'ELEVENLABS_ERROR',
-          error: info.message,
-        });
-      }
-      return;
+    let engineMode = body.engineMode || getDefaultTtsEngine();
+    if (
+      rawEndpoint.toLowerCase() === 'gemini' ||
+      rawEndpoint.toLowerCase() === 'native'
+    ) {
+      engineMode = 'gemini';
+    } else if (
+      rawEndpoint.startsWith('http://') ||
+      rawEndpoint.startsWith('https://')
+    ) {
+      engineMode = body.engineMode === 'custom' ? 'custom' : 'chatterbox';
     }
 
-    if (useNativeGemini) {
-      const startMs = Date.now();
+    const startMs = Date.now();
+
+    if (engineMode === 'gemini') {
       try {
         const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
           text,
           voice,
-          model: model || 'gemini-3.8-flash-lite-tts',
+          model: body.model,
         });
         res.setHeader('Content-Type', 'audio/wav');
         res.setHeader('X-TTS-Engine', modelUsed);
@@ -1165,115 +1268,75 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    let validatedUrl: URL;
-    try {
-      validatedUrl = await validateExternalUrl(
-        rawEndpoint,
-        process.env.TTS_ENDPOINT_URL
-      );
-    } catch (err) {
+    // Chatterbox / Custom HTTP TTS with optional .wav cloning
+    if (!rawEndpoint) {
+      if (fallbackToGemini && getGeminiClient()) {
+        try {
+          const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
+            text,
+            voice,
+          });
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('X-TTS-Engine', modelUsed);
+          res.setHeader('X-TTS-Fallback', 'chatterbox->gemini');
+          res.setHeader(
+            'X-TTS-Warning',
+            'CHATTERBOX_URL no configurada - usando voz integrada de Gemini.'
+          );
+          res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
+          res.send(audioBuffer);
+          return;
+        } catch (err) {
+          console.error('[TTS Error][Fallback Gemini]', err);
+        }
+      }
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'Invalid TTS endpoint URL.',
+        error:
+          'Falta configurar la URL de Chatterbox (CHATTERBOX_URL en el servidor o en Archivo Único y TTS).',
       });
       return;
     }
 
-    const speed =
-      typeof body.speed === 'number' ? Math.min(2, Math.max(0.5, body.speed)) : 1.0;
-    const stability =
-      typeof body.stability === 'number' ? Math.min(1, Math.max(0, body.stability)) : 0.55;
-    const similarityBoost =
-      typeof body.similarityBoost === 'number'
-        ? Math.min(1, Math.max(0, body.similarityBoost))
-        : 0.78;
-    const responseFormat = body.responseFormat || body.response_format || 'mp3';
-    const ttsApiKey = process.env.TTS_API_KEY?.trim() || '';
-
-    const openAiPayload = {
-      model,
-      input: text,
-      voice,
-      response_format: responseFormat,
-      speed,
-    };
-
-    const elevenLabsPayload = {
-      text,
-      model_id: model,
-      voice,
-      voice_settings: {
-        stability,
-        similarity_boost: similarityBoost,
-      },
-    };
-
-    const startMs = Date.now();
     try {
-      const initialPayload =
-        payloadMode === 'elevenlabs' ? elevenLabsPayload : openAiPayload;
-      let upstream = await postTtsPayload(
-        validatedUrl.toString(),
-        initialPayload,
-        ttsApiKey
-      );
+      const result = await synthesizeChatterboxSpeech({
+        endpointUrl: rawEndpoint,
+        text,
+        voice,
+        voiceWavFile: body.voiceWavFile,
+        exaggeration: body.exaggeration,
+        cfgWeight: body.cfgWeight,
+        speed: body.speed,
+      });
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('X-TTS-Engine', `chatterbox:${result.wavUsed}`);
+      res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
+      res.send(result.audioBuffer);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[TTS][Chatterbox]', msg);
 
-      if (
-        payloadMode === 'auto' &&
-        (upstream.status === 400 || upstream.status === 422)
-      ) {
-        const retryCandidate = await postTtsPayload(
-          validatedUrl.toString(),
-          elevenLabsPayload,
-          ttsApiKey
-        );
-        if (retryCandidate.ok || retryCandidate.status < 400) {
-          upstream = retryCandidate;
+      if (fallbackToGemini && getGeminiClient()) {
+        try {
+          const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
+            text,
+            voice,
+          });
+          const safeWarning = `Chatterbox no disponible (${msg}) - usando voz integrada Gemini.`
+            .replace(/[^\x20-\x7E]/g, ' ')
+            .slice(0, 220);
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('X-TTS-Engine', modelUsed);
+          res.setHeader('X-TTS-Fallback', 'chatterbox->gemini');
+          res.setHeader('X-TTS-Warning', safeWarning);
+          res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
+          res.send(audioBuffer);
+          return;
+        } catch (fallbackErr) {
+          console.error('[TTS Error][Chatterbox->Gemini Fallback]', fallbackErr);
         }
       }
 
-      if (upstream.status >= 300 && upstream.status < 400) {
-        const location = upstream.headers.get('location') || '';
-        res.status(502).json({
-          code: 'UPSTREAM_AUTH_REDIRECT',
-          location,
-          error:
-            'The TTS endpoint returned a browser auth redirect (cookie check) instead of audio. Switch Request Mode to "Direct Browser Fetch" if you are logged into that preview, or deploy the TTS service publicly on Render.',
-        });
-        return;
-      }
-
-      const contentType = upstream.headers.get('content-type') || '';
-      if (!upstream.ok) {
-        const errText = await upstream.text();
-        console.error('[TTS Error][Upstream]', upstream.status, errText.slice(0, 500));
-        res.status(upstream.status).json({
-          error: `TTS endpoint returned ${upstream.status}: ${errText.slice(0, 500)}`,
-        });
-        return;
-      }
-
-      if (contentType.includes('text/html')) {
-        res.status(502).json({
-          code: 'UPSTREAM_HTML_RESPONSE',
-          error:
-            'The TTS endpoint returned an HTML page instead of audio. Verify the endpoint URL path (/v1/audio/speech) or switch Request Mode to Direct Browser Fetch.',
-        });
-        return;
-      }
-
-      const audioBuffer = Buffer.from(await upstream.arrayBuffer());
-      const latencyMs = Date.now() - startMs;
-      res.setHeader(
-        'Content-Type',
-        contentType && contentType.includes('audio') ? contentType : 'audio/mpeg'
-      );
-      res.setHeader('X-TTS-Latency-Ms', String(latencyMs));
-      res.send(audioBuffer);
-    } catch (err) {
-      console.error('[TTS Error][Proxy]', err);
-      res.status(500).json({
-        error: err instanceof Error ? err.message : String(err),
-      });
+      res.status(502).json({ error: msg });
     }
   };
 
@@ -1321,7 +1384,6 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // OpenAI-compatible bridge for external SillyTavern & cami-videochat.html
   app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     applyBridgeCors(req, res);
     if (!verifyBridgeAuth(req, res)) return;
@@ -1365,7 +1427,7 @@ async function startServer(): Promise<void> {
     }));
 
     if (contents.length === 0) {
-      contents.push({ role: 'user', parts: [{ text: 'Hello' }] });
+      contents.push({ role: 'user', parts: [{ text: 'Hola' }] });
     }
 
     const systemInstruction = systemParts.join('\n\n') || undefined;
@@ -1496,7 +1558,7 @@ async function startServer(): Promise<void> {
           }).unref();
         }
       } catch {
-        // Ignore browser launch errors in headless environments
+        // Ignore headless launch errors
       }
     }
   });

@@ -21,6 +21,7 @@ import type {
   ChatModelConfig,
   TtsConfig,
   UserPersona,
+  WorldInfo,
 } from '../types/tavern';
 import { Avatar } from './Avatar';
 import {
@@ -31,6 +32,7 @@ import {
 
 interface ChatViewProps {
   character: CharacterCard;
+  linkedWorld?: WorldInfo;
   userPersona: UserPersona;
   messages: ChatMessage[];
   chatConfig: ChatModelConfig;
@@ -45,6 +47,7 @@ interface ChatViewProps {
   onDeleteMessage: (messageId: string) => void;
   onResetChat: () => void;
   onToggleAutoPlay: () => void;
+  onGoToCharacterEdit: () => void;
   audioState: {
     activeMessageId: string | null;
     loadingMessageId: string | null;
@@ -52,6 +55,7 @@ interface ChatViewProps {
     currentTime: number;
     duration: number;
     error: string | null;
+    warning: string | null;
     cachedAudio: Record<string, TtsSynthesisResult>;
   };
   onPlayMessageAudio: (messageId: string, text: string) => void;
@@ -70,6 +74,7 @@ function formatSeconds(sec: number): string {
 
 export function ChatView({
   character,
+  linkedWorld,
   userPersona,
   messages,
   chatConfig,
@@ -84,6 +89,7 @@ export function ChatView({
   onDeleteMessage,
   onResetChat,
   onToggleAutoPlay,
+  onGoToCharacterEdit,
   audioState,
   onPlayMessageAudio,
   onTogglePauseAudio,
@@ -113,8 +119,12 @@ export function ChatView({
 
   const activeModelLabel =
     chatConfig.provider === 'custom'
-      ? chatConfig.customModel.trim() || 'Custom Endpoint'
+      ? chatConfig.customModel.trim() || 'Modelo externo'
       : chatConfig.geminiModel;
+
+  const voiceSummary = character.voiceWavFile
+    ? `${character.voiceWavFile} (Chatterbox)`
+    : `${character.voiceId} (Voz integrada)`;
 
   const activeAudioCache = audioState.activeMessageId
     ? audioState.cachedAudio[audioState.activeMessageId]
@@ -130,11 +140,13 @@ export function ChatView({
             <h1 className="font-display text-base font-semibold text-slate-100 truncate">
               {character.name}
             </h1>
-            <p className="text-xs text-slate-400 truncate flex items-center gap-2">
-              <span>{character.tagline}</span>
+            <p className="text-xs text-slate-400 truncate flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>Mundo: {linkedWorld ? linkedWorld.name : 'Sin mundo asignado'}</span>
+              <span aria-hidden="true">·</span>
+              <span>Usuario: {userPersona.name}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-tabular text-slate-300">
-                Voice: {character.voiceId}
+                Voz: {voiceSummary}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-tabular text-slate-400">
@@ -145,6 +157,14 @@ export function ChatView({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onGoToCharacterEdit}
+            className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700/80 bg-slate-800/70 text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Editar enlace y voz
+          </button>
+
           <button
             type="button"
             onClick={onToggleAutoPlay}
@@ -159,7 +179,7 @@ export function ChatView({
             ) : (
               <VolumeX className="w-3.5 h-3.5" />
             )}
-            <span>{ttsConfig.autoPlay ? 'Auto-Voice On' : 'Auto-Voice Off'}</span>
+            <span>{ttsConfig.autoPlay ? 'Voz auto: Sí' : 'Voz auto: No'}</span>
           </button>
 
           <button
@@ -169,16 +189,16 @@ export function ChatView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700/80 bg-slate-800/70 text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Chat</span>
+            <span>Reiniciar chat</span>
           </button>
         </div>
       </div>
 
-      {/* Audio / TTS error banner */}
+      {/* Audio error / warning banner */}
       {audioState.error && (
         <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-2.5 bg-red-950/50 border-b border-red-800/60 text-xs text-red-200">
           <p className="min-w-0">
-            <span className="font-semibold text-red-300">TTS Error: </span>
+            <span className="font-semibold text-red-300">Error de voz: </span>
             {audioState.error}
           </p>
           <button
@@ -186,7 +206,20 @@ export function ChatView({
             onClick={onClearAudioError}
             className="px-2.5 py-1 rounded border border-red-700/70 text-red-200 hover:bg-red-900/40 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Dismiss
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {!audioState.error && audioState.warning && (
+        <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-2 bg-amber-950/40 border-b border-amber-800/50 text-xs text-amber-200">
+          <p className="min-w-0">{audioState.warning}</p>
+          <button
+            type="button"
+            onClick={onClearAudioError}
+            className="px-2.5 py-1 rounded border border-amber-700/60 text-amber-200 hover:bg-amber-900/40 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Ok
           </button>
         </div>
       )}
@@ -197,14 +230,14 @@ export function ChatView({
           {messages.length === 0 && (
             <div className="border border-slate-800 rounded-xl bg-[#141a24] p-8 text-center">
               <p className="text-sm text-slate-300 mb-4">
-                No messages in this branch yet. Start speaking with {character.name}.
+                Todavía no hay mensajes. Escribe como {userPersona.name} para hablar con {character.name}.
               </p>
               <button
                 type="button"
                 onClick={onResetChat}
                 className="px-4 py-2 text-xs font-medium bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 transition-colors cursor-pointer"
               >
-                Load Greeting
+                Cargar saludo inicial
               </button>
             </div>
           )}
@@ -269,7 +302,6 @@ export function ChatView({
                         )}
                       </div>
 
-                      {/* Swipe Navigation for Assistant */}
                       {isAssistant && msg.swipes.length > 1 && (
                         <div className="flex items-center gap-1 font-mono-tabular text-xs text-slate-400 shrink-0">
                           <button
@@ -277,7 +309,7 @@ export function ChatView({
                             onClick={() => onSwipeMessage(msg.id, -1)}
                             disabled={msg.swipeIndex === 0 || isGenerating}
                             className="p-1 rounded hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                            aria-label="Previous response variant"
+                            aria-label="Respuesta anterior"
                           >
                             <ChevronLeft className="w-3.5 h-3.5" />
                           </button>
@@ -291,7 +323,7 @@ export function ChatView({
                               msg.swipeIndex >= msg.swipes.length - 1 || isGenerating
                             }
                             className="p-1 rounded hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                            aria-label="Next response variant"
+                            aria-label="Respuesta siguiente"
                           >
                             <ChevronRight className="w-3.5 h-3.5" />
                           </button>
@@ -317,14 +349,14 @@ export function ChatView({
                             }}
                             className="px-3 py-1.5 text-xs font-medium bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 cursor-pointer"
                           >
-                            Save
+                            Guardar
                           </button>
                           <button
                             type="button"
                             onClick={() => setEditingId(null)}
                             className="px-3 py-1.5 text-xs font-medium bg-slate-800 text-slate-300 rounded-md hover:bg-slate-700 cursor-pointer"
                           >
-                            Cancel
+                            Cancelar
                           </button>
                         </div>
                       </div>
@@ -356,7 +388,7 @@ export function ChatView({
                           })
                         ) : (
                           <span className="text-slate-500 italic">
-                            Generating response...
+                            Escribiendo respuesta...
                           </span>
                         )}
                       </div>
@@ -392,14 +424,14 @@ export function ChatView({
                               )}
                               <span>
                                 {isThisLoading
-                                  ? 'Synthesizing...'
+                                  ? 'Generando voz...'
                                   : isThisPlaying
-                                    ? 'Pause Voice'
+                                    ? 'Pausar'
                                     : isThisActive
-                                      ? 'Resume Voice'
+                                      ? 'Reanudar'
                                       : hasCached
-                                        ? 'Replay Voice'
-                                        : 'Speak'}
+                                        ? 'Escuchar otra vez'
+                                        : 'Escuchar'}
                               </span>
                             </button>
                           )}
@@ -407,9 +439,9 @@ export function ChatView({
                           {isAssistant && audioState.cachedAudio[cacheKey] && (
                             <a
                               href={audioState.cachedAudio[cacheKey].blobUrl}
-                              download={`${character.name.toLowerCase().replace(/\s+/g, '_')}_voice.${ttsConfig.responseFormat}`}
+                              download={`${character.name.toLowerCase().replace(/\s+/g, '_')}_voz.wav`}
                               className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-400 hover:text-slate-200 rounded border border-transparent hover:border-slate-700/70 transition-colors"
-                              title="Download synthesized audio"
+                              title="Descargar audio"
                             >
                               <Download className="w-3.5 h-3.5" />
                               <span className="font-mono-tabular">
@@ -425,10 +457,10 @@ export function ChatView({
                               type="button"
                               onClick={() => onRegenerateMessage(msg.id)}
                               className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800/80 transition-colors whitespace-nowrap cursor-pointer"
-                              title="Generate another swipe variant"
+                              title="Generar otra respuesta"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Regenerate</span>
+                              <span>Regenerar</span>
                             </button>
                           )}
                           <button
@@ -438,7 +470,7 @@ export function ChatView({
                               setEditDraft(rawText);
                             }}
                             className="p-1.5 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800/80 transition-colors cursor-pointer"
-                            aria-label="Edit message"
+                            aria-label="Editar mensaje"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
@@ -447,7 +479,7 @@ export function ChatView({
                             onClick={() => onDeleteMessage(msg.id)}
                             disabled={isGenerating}
                             className="p-1.5 text-slate-400 hover:text-red-300 rounded hover:bg-slate-800/80 transition-colors disabled:opacity-40 cursor-pointer"
-                            aria-label="Delete message"
+                            aria-label="Borrar mensaje"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -471,7 +503,7 @@ export function ChatView({
               type="button"
               onClick={onTogglePauseAudio}
               className="w-8 h-8 rounded-md bg-amber-500 text-slate-950 flex items-center justify-center hover:bg-amber-400 transition-colors shrink-0 cursor-pointer"
-              aria-label={audioState.isPlaying ? 'Pause audio' : 'Play audio'}
+              aria-label={audioState.isPlaying ? 'Pausar audio' : 'Reproducir audio'}
             >
               {audioState.isPlaying ? (
                 <Pause className="w-4 h-4" />
@@ -483,7 +515,7 @@ export function ChatView({
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between text-xs mb-1">
                 <span className="text-slate-200 font-medium truncate">
-                  {character.name} · Voice {character.voiceId}
+                  {character.name} · {voiceSummary}
                 </span>
                 <span className="font-mono-tabular text-slate-400 shrink-0">
                   {formatSeconds(audioState.currentTime)} /{' '}
@@ -497,7 +529,7 @@ export function ChatView({
                 step={0.1}
                 value={audioState.currentTime}
                 onChange={(e) => onSeekAudio(Number(e.target.value))}
-                aria-label="Audio playback progress"
+                aria-label="Progreso de reproducción"
                 className="w-full accent-amber-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
               />
             </div>
@@ -505,9 +537,9 @@ export function ChatView({
             {activeAudioCache && (
               <a
                 href={activeAudioCache.blobUrl}
-                download={`${character.name.toLowerCase().replace(/\s+/g, '_')}_audio.${ttsConfig.responseFormat}`}
+                download={`${character.name.toLowerCase().replace(/\s+/g, '_')}_audio.wav`}
                 className="p-2 text-slate-300 hover:text-slate-100 rounded-md border border-slate-700/80 hover:border-slate-600 shrink-0"
-                title="Download audio"
+                title="Descargar audio"
               >
                 <Download className="w-4 h-4" />
               </a>
@@ -517,7 +549,7 @@ export function ChatView({
               type="button"
               onClick={onStopAudio}
               className="p-2 text-slate-400 hover:text-slate-100 rounded-md border border-slate-700/80 hover:border-slate-600 shrink-0 cursor-pointer"
-              aria-label="Stop audio"
+              aria-label="Detener audio"
             >
               <Square className="w-3.5 h-3.5" />
             </button>
@@ -543,7 +575,7 @@ export function ChatView({
                   handleSubmit();
                 }
               }}
-              placeholder={`Message ${character.name} as ${userPersona.name}... (use *actions* and "dialogue")`}
+              placeholder={`Escribe a ${character.name} como ${userPersona.name}... (usa *acciones* y "diálogo")`}
               rows={1}
               className="flex-1 bg-transparent resize-none px-2 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none max-h-[180px]"
             />
@@ -554,10 +586,10 @@ export function ChatView({
                 onClick={onContinue}
                 disabled={isGenerating}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-                title="Prompt character to continue the scene"
+                title="Pedirle al personaje que continúe"
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden sm:inline">Continue</span>
+                <span className="hidden sm:inline">Continuar</span>
               </button>
 
               {isGenerating ? (
@@ -567,7 +599,7 @@ export function ChatView({
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Square className="w-3.5 h-3.5" />
-                  <span>Stop</span>
+                  <span>Detener</span>
                 </button>
               ) : (
                 <button
@@ -577,7 +609,7 @@ export function ChatView({
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>Send</span>
+                  <span>Enviar</span>
                 </button>
               )}
             </div>

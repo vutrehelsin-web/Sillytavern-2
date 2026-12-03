@@ -15,10 +15,10 @@ services:
         value: 22.23.5
       - key: GEMINI_API_KEY
         sync: false
-      - key: TTS_ENDPOINT_URL
-        value: gemini
-      - key: ELEVENLABS_API_KEY
+      - key: CHATTERBOX_URL
         sync: false
+      - key: TTS_ENDPOINT_URL
+        value: chatterbox
       - key: TTS_API_KEY
         sync: false
       - key: CUSTOM_CHAT_BASE_URL

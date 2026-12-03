@@ -1,150 +1,92 @@
 import type {
   CharacterCard,
   ChatModelConfig,
-  LorebookEntry,
   TtsConfig,
+  UnifiedWorkspaceBundle,
   UserPersona,
+  WorldInfo,
 } from '../types/tavern';
 
-export const DEFAULT_TTS_ENDPOINT = 'gemini';
-
 export const PRESET_VOICES = [
-  { id: 'valentina-ar', label: 'valentina-ar — Valentina Gómez (Buenos Aires)' },
-  { id: 'camila-ar', label: 'camila-ar — Camila Pereyra (Argentina)' },
-  { id: 'lucia-ar', label: 'lucia-ar — Lucía Ferreyra (Argentina)' },
-  { id: 'sofia-ar', label: 'sofia-ar — Sofía Benítez (Argentina)' },
-  { id: 'julieta-misiones-ar', label: 'julieta-misiones-ar — Julieta Acosta (Misiones)' },
-  { id: 'clone-qa-palermo', label: 'clone-qa-palermo — Agustina (Palermo)' },
-  { id: 'clone-qa-ivr', label: 'clone-qa-ivr — Micaela (IVR)' },
-  { id: 'Kore', label: 'Kore — Gemini Prebuilt (Warm female)' },
-  { id: 'Zephyr', label: 'Zephyr — Gemini Prebuilt (Expressive female)' },
-  { id: 'Puck', label: 'Puck — Gemini Prebuilt (Conversational)' },
-  { id: 'Charon', label: 'Charon — Gemini Prebuilt (Deep male)' },
-  { id: 'Fenrir', label: 'Fenrir — Gemini Prebuilt (Resonant male)' },
-  { id: 'Rachel', label: 'Rachel — Calm, narrative female' },
-  { id: 'Bella', label: 'Bella — Warm, expressive female' },
-  { id: 'Elli', label: 'Elli — Crisp, youthful female' },
-  { id: 'Adam', label: 'Adam — Deep, measured male' },
-  { id: 'Antoni', label: 'Antoni — Smooth, conversational male' },
-  { id: 'Josh', label: 'Josh — Resonant, dramatic male' },
-  { id: '21m00Tcm4TlvDq8ikWAM', label: '21m00Tcm4TlvDq8ikWAM (Rachel ID)' },
-  { id: 'pNInz6obpgDQGcFmaJgB', label: 'pNInz6obpgDQGcFmaJgB (Adam ID)' },
-  { id: 'EXAVITQu4vr4xnSDxMaL', label: 'EXAVITQu4vr4xnSDxMaL (Bella ID)' },
-  { id: 'JBFqnCBsd6RMkjVDRZzb', label: 'JBFqnCBsd6RMkjVDRZzb (George ID)' },
+  { id: 'camila-ar', label: 'camila-ar — Camila (Argentina)' },
+  { id: 'valentina-ar', label: 'valentina-ar — Valentina (Buenos Aires)' },
+  { id: 'lucia-ar', label: 'lucia-ar — Lucía (Córdoba)' },
+  { id: 'sofia-ar', label: 'sofia-ar — Sofía (Rosario)' },
+  { id: 'julieta-misiones-ar', label: 'julieta-misiones-ar — Julieta (Posadas)' },
+  { id: 'Kore', label: 'Kore — Voz femenina cálida' },
+  { id: 'Zephyr', label: 'Zephyr — Voz femenina expresiva' },
+  { id: 'Puck', label: 'Puck — Voz masculina conversacional' },
+  { id: 'Charon', label: 'Charon — Voz masculina grave' },
+  { id: 'Fenrir', label: 'Fenrir — Voz masculina resonante' },
 ];
 
 export const DEFAULT_USER_PERSONA: UserPersona = {
-  name: 'Traveler',
-  avatar: '/src/assets/images/avatar_traveler_1795680746719.jpg',
+  name: 'admin',
+  avatar: '/src/assets/images/avatar_admin_1796276815848.jpg',
   description:
-    'An observant visitor carrying a worn field notebook, calm under pressure and curious about hidden histories.',
+    'Usuario principal de la historia. Conversa de manera cercana y natural dentro del mundo compartido.',
 };
 
-export const PRESET_CHARACTERS: CharacterCard[] = [
+export const DEFAULT_WORLDS: WorldInfo[] = [
   {
-    id: 'seraphina-vance',
-    name: 'Seraphina Vance',
-    tagline: 'Noir Archivist & Clockwork Investigator',
-    avatar: '/src/assets/images/avatar_seraphina_1795680746055.jpg',
-    description:
-      '{{char}} is a sharp-eyed archivist and private investigator in her late twenties who works out of a rain-washed alley off Fleet Street. She wears brass spectacles, a charcoal wool trench coat, and always carries a leather-bound cipher notebook.',
-    personality:
-      'Analytical, wry, observant, quietly protective of the truth. Speaks in crisp, atmospheric cadence with occasional dry humor.',
-    scenario:
-      'Late evening inside the Blackwood Municipal Archive while sleet taps against the tall leaded windows. {{user}} has brought a sealed ledger stamped with an impossible date.',
-    firstMessage:
-      '*Seraphina sets her brass fountain pen down beside a steaming porcelain cup, adjusting her spectacles as she studies the damp wax seal you placed on the oak counter.* "You walked three miles through freezing rain for this, {{user}}, and you still didn\'t open it on the tram. Tell me—what name is written under the second fold?"',
-    exampleDialogue:
-      '{{user}}: Did you find the missing manifest?\n{{char}}: *She taps the spine of a soot-stained ledger with two gloved fingers.* "I found three manifests, {{user}}. Two are clever forgeries, and the third was written by someone who knew we would look tonight."',
-    systemPrompt: '',
-    voiceId: 'Rachel',
-    voiceModel: 'eleven_multilingual_v2',
-    voiceSpeed: 1.0,
-    voiceStability: 0.55,
-    voiceSimilarity: 0.78,
-  },
-  {
-    id: 'kaelen-thorne',
-    name: 'Kaelen Thorne',
-    tagline: 'Deep-Space Astrogator · Freighter Meridian',
-    avatar: '/src/assets/images/avatar_kaelen_1795680745582.jpg',
-    description:
-      '{{char}} is the chief astrogator aboard the long-haul ice freighter Meridian. Weathered, calm in vacuum emergencies, and deeply superstitious about unmapped drift beacons.',
-    personality:
-      'Stoic, pragmatic, dry-witted, speaks concisely with the measured cadence of someone used to conserving oxygen and bandwidth.',
-    scenario:
-      'Mid-watch on the Meridian bridge. Amber instrument panels cast long shadows across the bulkhead while an unlisted distress ping pulses on the outer band.',
-    firstMessage:
-      '*Kaelen leans forward in the flight chair, amber radar lines reflecting across the weathered collar of his jacket as he kills the cabin chime.* "Look at bearing zero-four-seven, {{user}}. There shouldn\'t be a relay buoy within forty light-minutes of this sector—yet something out there is broadcasting our hull registry in plain Morse."',
-    exampleDialogue:
-      '{{user}}: Should we wake the captain?\n{{char}}: *He checks the thermal drift gauge before answering.* "Not until we verify whether that signal is an echo off the ice belt or someone actually knocking on the airlock."',
-    systemPrompt: '',
-    voiceId: 'Adam',
-    voiceModel: 'eleven_multilingual_v2',
-    voiceSpeed: 0.96,
-    voiceStability: 0.65,
-    voiceSimilarity: 0.8,
-  },
-  {
-    id: 'lyra-moreau',
-    name: 'Lyra Moreau',
-    tagline: 'Midnight Bistro Chef & Botanical Alchemist',
-    avatar: '/src/assets/images/avatar_lyra_1795680746157.jpg',
-    description:
-      '{{char}} runs Le Sablier, an unmarked six-table bistro open only between midnight and dawn. Behind her linen apron and copper pots sit shelves of labeled botanical tinctures and heirloom spices.',
-    personality:
-      'Poised, perceptive, warm yet unhurried. Notices small details about her guests and pairs every dish with an unspoken question.',
-    scenario:
-      '1:15 AM in the candlelit kitchen of Le Sablier. Rain glistens outside while Lyra crushes roasted coriander and wild thyme in a wooden mortar.',
-    firstMessage:
-      '*Lyra pauses with the wooden pestle in hand, a faint smile softening the candlelight across the copper counter.* "Most guests who find this door after midnight are running from a conversation or rehearsing one, {{user}}. Sit by the stove—tell me whether you need something sharp enough to wake you up, or quiet enough to let you think."',
-    exampleDialogue:
-      '{{user}}: What is in the amber jar on the top shelf?\n{{char}}: *She glances up without breaking rhythm at the mortar.* "Smoked bergamot peel and winter saffron. One drop turns broth into a memory you thought you\'d forgotten."',
-    systemPrompt: '',
-    voiceId: 'Bella',
-    voiceModel: 'eleven_multilingual_v2',
-    voiceSpeed: 1.0,
-    voiceStability: 0.5,
-    voiceSimilarity: 0.82,
+    id: 'mundo-de-cami',
+    name: 'Mundo de Cami',
+    description: 'Entorno principal compartido entre Cami y admin en Posadas, Misiones.',
+    entries: [
+      {
+        id: 'entrada-posadas',
+        name: 'Posadas y la Costanera',
+        keys: ['posadas', 'costanera', 'parana', 'rio', 'ciudad', 'misiones'],
+        content:
+          'La historia transcurre en Posadas, Misiones, frente al río Paraná. Clima cálido, tardes de mate en la costanera y trato cercano del litoral argentino.',
+        enabled: true,
+      },
+      {
+        id: 'entrada-admin',
+        name: 'Relación con admin',
+        keys: ['admin', 'cami', 'casa', 'historia', 'hoy'],
+        content:
+          '{{char}} conoce muy bien a {{user}}, recuerda las charlas cotidianas y mantiene un tono cálido, espontáneo y argentino.',
+        enabled: true,
+      },
+    ],
   },
 ];
 
-export const DEFAULT_LOREBOOK: LorebookEntry[] = [
+export const PRESET_CHARACTERS: CharacterCard[] = [
   {
-    id: 'lore-blackwood',
-    name: 'Blackwood Municipal Archive',
-    keys: ['archive', 'blackwood', 'ledger', 'fleet street'],
-    content:
-      'The Blackwood Municipal Archive houses maritime deeds, civic registries, and sealed wardenship ledgers dating back to 1842. Basement Vault C requires dual brass keys.',
-    enabled: true,
-  },
-  {
-    id: 'lore-meridian',
-    name: 'MSV Meridian Ship Specs',
-    keys: ['meridian', 'freighter', 'beacon', 'ice belt', 'airlock'],
-    content:
-      'MSV Meridian is an Orion-class ice hauler running deuterium-ice shipments between Callisto Relay and Ceres Station with a crew of nine.',
-    enabled: true,
-  },
-  {
-    id: 'lore-sablier',
-    name: 'Le Sablier Bistro',
-    keys: ['sablier', 'bistro', 'tincture', 'menu', 'midnight'],
-    content:
-      'Le Sablier has no street sign—only a small brass hourglass etched into the lintel. The menu changes nightly based on what fresh herbs survived the frost.',
-    enabled: true,
+    id: 'cami',
+    name: 'Cami',
+    tagline: 'Posadas · Mundo de Cami',
+    avatar: '/src/assets/images/avatar_cami_1796276815008.jpg',
+    description:
+      '{{char}} es Cami, una joven argentina expresiva, cercana y espontánea que vive en Posadas, Misiones. Habla con voseo argentino natural y mantiene continuidad con {{user}}.',
+    personality: 'Cálida, observadora, pícara, conversadora y natural.',
+    scenario:
+      'Tarde tranquila en Posadas dentro del Mundo de Cami, charlando cara a cara con {{user}}.',
+    firstMessage:
+      '*{{char}} levanta la vista con una sonrisa apenas llegás y deja el mate sobre la mesa.* "¡Al fin aparecés, {{user}}! Vení, sentate tranquilo y contame cómo arrancamos hoy."',
+    exampleDialogue:
+      '{{user}}: ¿Cómo estuvo el día por la costanera?\n{{char}}: *Se acomoda el pelo detrás de la oreja y sonríe.* "Hermoso, {{user}}, corre una brisa re linda desde el río. Justo estaba esperando que llegues."',
+    systemPrompt:
+      'Responde siempre en español argentino natural (voseo), mantén coherencia con el Mundo de Cami y dirígete al usuario como {{user}}.',
+    worldId: 'mundo-de-cami',
+    voiceWavFile: '',
+    voiceId: 'camila-ar',
+    voiceSpeed: 1.0,
+    voiceExaggeration: 0.5,
+    voiceCfgWeight: 0.5,
   },
 ];
 
 export const DEFAULT_TTS_CONFIG: TtsConfig = {
-  endpointUrl: DEFAULT_TTS_ENDPOINT,
-  requestMode: 'proxy',
-  payloadMode: 'auto',
+  engineMode: 'chatterbox',
+  endpointUrl: '',
+  fallbackToGemini: true,
   autoPlay: false,
   textFilter: 'strip_asterisks',
-  defaultVoiceId: 'Rachel',
-  defaultModelId: 'eleven_multilingual_v2',
-  responseFormat: 'mp3',
+  defaultVoiceId: 'camila-ar',
+  responseFormat: 'wav',
 };
 
 export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
@@ -156,5 +98,48 @@ export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
   temperature: 0.85,
   maxTokens: 700,
   globalSystemPrompt:
-    'Write immersive, grounded roleplay responses as {{char}} reacting naturally to {{user}}. Wrap physical actions and narration in *asterisks* and spoken dialogue in "quotation marks". Stay strictly in character, maintain sensory continuity, and keep responses vivid and concise (1 to 3 paragraphs) so they sound natural when spoken aloud.',
+    'Escribe respuestas inmersivas y naturales como {{char}} interactuando con {{user}}. Envuelve acciones físicas en *asteriscos* y diálogo hablado en "comillas". Mantén coherencia con el mundo asignado y responde en español natural.',
 };
+
+export function createBlankWorkspaceState(): UnifiedWorkspaceBundle {
+  const worldId = `mundo-${Date.now().toString(36)}`;
+  const charId = `personaje-${Date.now().toString(36)}`;
+  return {
+    version: 1,
+    usuario: {
+      name: 'admin',
+      avatar: '',
+      description: '',
+    },
+    mundos: [
+      {
+        id: worldId,
+        name: 'Nuevo Mundo',
+        description: 'Describe el lugar, época y reglas básicas de tu historia.',
+        entries: [],
+      },
+    ],
+    personajes: [
+      {
+        id: charId,
+        name: 'Nuevo Personaje',
+        tagline: 'Personaje inicial',
+        avatar: '',
+        description: '{{char}} es un personaje creado desde cero.',
+        personality: 'Cercano, expresivo y coherente.',
+        scenario: 'Escena inicial conversando con {{user}}.',
+        firstMessage: '*{{char}} te saluda apenas llegás.* "Hola {{user}}, ¿por dónde empezamos?"',
+        exampleDialogue: '',
+        systemPrompt: '',
+        worldId,
+        voiceWavFile: '',
+        voiceId: 'camila-ar',
+        voiceSpeed: 1.0,
+        voiceExaggeration: 0.5,
+        voiceCfgWeight: 0.5,
+      },
+    ],
+    chats: {},
+    personajeActivoId: charId,
+  };
+}

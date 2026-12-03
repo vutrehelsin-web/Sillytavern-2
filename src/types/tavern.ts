@@ -1,8 +1,23 @@
 export type ChatProvider = 'gemini' | 'custom';
 
-export type TtsPayloadMode = 'auto' | 'openai' | 'elevenlabs' | 'gemini';
+export type TtsEngineMode = 'chatterbox' | 'gemini' | 'custom';
 
 export type TtsTextFilter = 'all' | 'dialogue_only' | 'strip_asterisks';
+
+export interface LorebookEntry {
+  id: string;
+  name: string;
+  keys: string[];
+  content: string;
+  enabled: boolean;
+}
+
+export interface WorldInfo {
+  id: string;
+  name: string;
+  description: string;
+  entries: LorebookEntry[];
+}
 
 export interface CharacterCard {
   id: string;
@@ -15,19 +30,12 @@ export interface CharacterCard {
   firstMessage: string;
   exampleDialogue: string;
   systemPrompt: string;
+  worldId: string;
+  voiceWavFile: string;
   voiceId: string;
-  voiceModel: string;
   voiceSpeed: number;
-  voiceStability: number;
-  voiceSimilarity: number;
-}
-
-export interface LorebookEntry {
-  id: string;
-  name: string;
-  keys: string[];
-  content: string;
-  enabled: boolean;
+  voiceExaggeration: number;
+  voiceCfgWeight: number;
 }
 
 export interface UserPersona {
@@ -52,14 +60,13 @@ export interface ChatSession {
 }
 
 export interface TtsConfig {
+  engineMode: TtsEngineMode;
   endpointUrl: string;
-  requestMode: 'proxy' | 'direct';
-  payloadMode: TtsPayloadMode;
+  fallbackToGemini: boolean;
   autoPlay: boolean;
   textFilter: TtsTextFilter;
   defaultVoiceId: string;
-  defaultModelId: string;
-  responseFormat: 'mp3' | 'wav' | 'opus';
+  responseFormat: 'wav' | 'mp3';
 }
 
 export interface ChatModelConfig {
@@ -73,11 +80,29 @@ export interface ChatModelConfig {
   globalSystemPrompt: string;
 }
 
+export interface WavVoiceAsset {
+  filename: string;
+  sizeBytes: number;
+  updatedAt: string;
+  url: string;
+}
+
+export interface UnifiedWorkspaceBundle {
+  version: number;
+  usuario: UserPersona;
+  mundos: WorldInfo[];
+  personajes: CharacterCard[];
+  chats: Record<string, ChatSession>;
+  personajeActivoId?: string;
+}
+
 export interface ServerConfigInfo {
   hasGeminiKey: boolean;
-  hasElevenLabsKey?: boolean;
+  hasChatterboxUrl: boolean;
+  chatterboxUrlConfigured: string;
   hasCustomChatKey: boolean;
   hasTtsApiKey: boolean;
+  defaultTtsEngine: TtsEngineMode;
   defaultTtsEndpoint: string;
   defaultCustomBaseUrl: string;
   defaultCustomModel: string;
