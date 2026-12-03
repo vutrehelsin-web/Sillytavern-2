@@ -404,6 +404,153 @@ async function synthesizeChatterboxSpeech(params: {
     baseStr.endsWith('/tts') ||
     baseStr.endsWith('/api/tts') ||
     baseStr.endsWith('/synthesize');
+  const serverRoot = baseStr.replace(
+    /\/(v1\/audio\/speech|api\/tts|tts|synthesize)$/i,
+    ''
+  );
+
+  // Native support for Chatterbox TTS Server v2.x (devnen/Chatterbox-TTS-Server)
+  let detectedChatterboxV2 = false;
+  try {
+    const refRes = await fetch(`${serverRoot}/get_reference_files`, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(7000),
+    });
+    if (refRes.ok) {
+      detectedChatterboxV2 = true;
+      const refList = ((await refRes.json().catch(() => [])) || []) as string[];
+      let chosenRef = '';
+
+      if (wavBuffer && wavName) {
+        const existingMatch = refList.find(
+          (f) => f.toLowerCase() === wavName.toLowerCase()
+        );
+        if (existingMatch) {
+          chosenRef = existingMatch;
+        } else {
+          const uploadForm = new FormData();
+          const arrayBuf = wavBuffer.buffer.slice(
+            wavBuffer.byteOffset,
+            wavBuffer.byteOffset + wavBuffer.byteLength
+          ) as ArrayBuffer;
+          uploadForm.append(
+            'files',
+            new Blob([arrayBuf], { type: 'audio/wav' }),
+            wavName
+          );
+          const upRes = await fetch(`${serverRoot}/upload_reference`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: uploadForm,
+            signal: AbortSignal.timeout(30000),
+          });
+          if (upRes.ok) {
+            chosenRef = wavName;
+          }
+        }
+      } else if (params.voice) {
+        const directRef = refList.find(
+          (f) =>
+            f.toLowerCase() === params.voice.toLowerCase() ||
+            f.toLowerCase() === `${params.voice.toLowerCase()}.wav`
+        );
+        if (directRef) chosenRef = directRef;
+      }
+
+      const ttsPayload: Record<string, unknown> = {
+        text: params.text,
+        output_format: 'wav',
+        exaggeration,
+        cfg_weight: cfgWeight,
+        speed_factor: speed,
+        language: 'es',
+        split_text: true,
+        chunk_size: 220,
+      };
+
+      if (chosenRef) {
+        ttsPayload.voice_mode = 'clone';
+        ttsPayload.reference_audio_filename = chosenRef;
+      } else {
+        const predRes = await fetch(`${serverRoot}/get_predefined_voices`, {
+          headers: authHeaders,
+          signal: AbortSignal.timeout(7000),
+        }).catch(() => null);
+        const predList = predRes?.ok
+          ? ((await predRes.json().catch(() => [])) as Array<{
+              display_name?: string;
+              filename?: string;
+            }>)
+          : [];
+        const predMatch =
+          predList.find(
+            (v) =>
+              v.filename?.toLowerCase() === params.voice.toLowerCase() ||
+              v.display_name?.toLowerCase() === params.voice.toLowerCase()
+          ) ||
+          predList.find((v) =>
+            /elena|olivia|abigail|gianna/i.test(v.filename || '')
+          ) ||
+          predList[0];
+
+        if (predMatch?.filename) {
+          ttsPayload.voice_mode = 'predefined';
+          ttsPayload.predefined_voice_id = predMatch.filename;
+        } else if (refList[0]) {
+          ttsPayload.voice_mode = 'clone';
+          ttsPayload.reference_audio_filename = refList[0];
+        }
+      }
+
+      const upstream = await fetch(`${serverRoot}/tts`, {
+        method: 'POST',
+        headers: {
+          ...authHeaders,
+          'Content-Type': 'application/json',
+          Accept: 'audio/wav, audio/mpeg, audio/*',
+        },
+        body: JSON.stringify(ttsPayload),
+        signal: AbortSignal.timeout(120000),
+      });
+
+      if (!upstream.ok) {
+        const errText = await upstream.text().catch(() => '');
+        throw new Error(
+          `Chatterbox devolvió HTTP ${upstream.status}${errText ? `: ${errText.slice(0, 300)}` : ''}`
+        );
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'audio/wav';
+      if (contentType.includes('text/html')) {
+        throw new Error(
+          'La URL de Chatterbox devolvió HTML en lugar de audio.'
+        );
+      }
+
+      const audioBuffer = Buffer.from(await upstream.arrayBuffer());
+      return {
+        audioBuffer,
+        contentType: contentType.includes('audio') ? contentType : 'audio/wav',
+        wavUsed:
+          chosenRef ||
+          (ttsPayload.predefined_voice_id as string) ||
+          params.voice ||
+          'chatterbox',
+      };
+    }
+  } catch (err) {
+    if (detectedChatterboxV2) {
+      if (
+        err instanceof Error &&
+        (err.name === 'TimeoutError' || /aborted|timed out/i.test(err.message))
+      ) {
+        throw new Error(
+          'Chatterbox tardó más de 120s en responder (procesando en CPU o frase muy larga).'
+        );
+      }
+      throw err;
+    }
+  }
 
   const tryMultipartTts = async (target: string): Promise<globalThis.Response> => {
     const form = new FormData();
@@ -431,19 +578,21 @@ async function synthesizeChatterboxSpeech(params: {
         Accept: 'audio/wav, audio/mpeg, audio/*',
       },
       body: form,
-      signal: AbortSignal.timeout(90000),
+      signal: AbortSignal.timeout(120000),
     });
   };
 
   const tryJsonSpeech = async (target: string): Promise<globalThis.Response> => {
     const payload: Record<string, unknown> = {
+      model: 'chatterbox',
       input: params.text,
       text: params.text,
-      voice: wavName || params.voice || 'camila-ar',
+      voice: wavName || params.voice || 'Elena.wav',
       exaggeration,
       cfg_weight: cfgWeight,
       speed,
       speed_factor: speed,
+      language: 'es',
       output_format: 'wav',
       response_format: 'wav',
     };
@@ -460,7 +609,7 @@ async function synthesizeChatterboxSpeech(params: {
         Accept: 'audio/wav, audio/mpeg, audio/*',
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(90000),
+      signal: AbortSignal.timeout(120000),
     });
   };
 
