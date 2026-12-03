@@ -234,6 +234,7 @@ export default function App() {
   useEffect(() => {
     void refreshWavVoices();
 
+    const hasLocalTtsConfig = Boolean(localStorage.getItem(STORAGE_KEYS.ttsConfig));
     const hasLocalChatConfig = Boolean(localStorage.getItem(STORAGE_KEYS.chatConfig));
 
     Promise.all([
@@ -266,7 +267,9 @@ export default function App() {
           } else if (configData) {
             setTtsConfig((prev) => ({
               ...prev,
-              engineMode: prev.engineMode || configData.defaultTtsEngine,
+              engineMode: !hasLocalTtsConfig
+                ? configData.defaultTtsEngine
+                : prev.engineMode,
               endpointUrl:
                 cleanEndpoint(prev.endpointUrl) ||
                 cleanEndpoint(configData.defaultTtsEndpoint),

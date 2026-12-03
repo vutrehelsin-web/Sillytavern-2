@@ -468,6 +468,18 @@ export function SettingsView({
             >
               Usar local :8004
             </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeTtsConfig({
+                  engineMode: 'chatterbox',
+                  endpointUrl: 'https://tts-delivery.onrender.com',
+                })
+              }
+              className="px-3 py-1.5 text-xs rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 cursor-pointer"
+            >
+              Usar Render (tts-delivery.onrender.com)
+            </button>
           </div>
 
           {detectedTtsUrls.length > 0 && (
@@ -510,7 +522,7 @@ export function SettingsView({
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               >
                 <option value="chatterbox">
-                  Chatterbox (clonación con .wav del personaje)
+                  Chatterbox / Render (.wav del personaje)
                 </option>
                 <option value="gemini">
                   Voz integrada Gemini (sin servidor GPU)
@@ -520,7 +532,7 @@ export function SettingsView({
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                URL de tu servidor Chatterbox
+                URL de tu servidor Chatterbox / Render
               </label>
               <input
                 type="text"
@@ -530,7 +542,7 @@ export function SettingsView({
                 }
                 placeholder={
                   serverInfo?.chatterboxUrlConfigured ||
-                  'http://127.0.0.1:8004 (o https://tu-chatterbox.onrender.com)'
+                  'https://tts-delivery.onrender.com (o http://127.0.0.1:8004)'
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
               />

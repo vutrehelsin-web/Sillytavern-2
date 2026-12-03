@@ -349,6 +349,33 @@ async function synthesizeGeminiSpeech(params: {
   }
 }
 
+function resolveVoiceWavAsset(voiceWavFile?: string): {
+  wavBuffer: Buffer | null;
+  wavName: string;
+  mtimeMs: number;
+} {
+  if (!voiceWavFile?.trim()) {
+    return { wavBuffer: null, wavName: '', mtimeMs: 0 };
+  }
+  const requested = path.basename(voiceWavFile.trim());
+  const safeName = sanitizeWavFilename(voiceWavFile);
+  const candidates = [safeName, requested].filter(
+    (name, idx, arr) => Boolean(name) && arr.indexOf(name) === idx
+  );
+  for (const name of candidates) {
+    const full = path.join(VOICES_DIR, name);
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+      const stat = fs.statSync(full);
+      return {
+        wavBuffer: fs.readFileSync(full),
+        wavName: name,
+        mtimeMs: Math.round(stat.mtimeMs),
+      };
+    }
+  }
+  return { wavBuffer: null, wavName: '', mtimeMs: 0 };
+}
+
 async function synthesizeChatterboxSpeech(params: {
   endpointUrl: string;
   text: string;
@@ -368,16 +395,7 @@ async function synthesizeChatterboxSpeech(params: {
   const validated = await validateExternalUrl(normalizedInput, trustedEnv);
   const baseStr = validated.toString().replace(/\/+$/, '');
 
-  let wavBuffer: Buffer | null = null;
-  let wavName = '';
-  if (params.voiceWavFile?.trim()) {
-    const safeName = sanitizeWavFilename(params.voiceWavFile);
-    const wavPath = path.join(VOICES_DIR, safeName);
-    if (fs.existsSync(wavPath)) {
-      wavBuffer = fs.readFileSync(wavPath);
-      wavName = safeName;
-    }
-  }
+  const { wavBuffer, wavName } = resolveVoiceWavAsset(params.voiceWavFile);
 
   const ttsApiKey = process.env.TTS_API_KEY?.trim() || '';
   const authHeaders: Record<string, string> = {};
@@ -416,9 +434,14 @@ async function synthesizeChatterboxSpeech(params: {
       headers: authHeaders,
       signal: AbortSignal.timeout(7000),
     });
-    if (refRes.ok) {
+    const refCt = refRes.headers.get('content-type') || '';
+    const parsedRefs =
+      refRes.ok && refCt.includes('json')
+        ? await refRes.json().catch(() => null)
+        : null;
+    if (Array.isArray(parsedRefs)) {
       detectedChatterboxV2 = true;
-      const refList = ((await refRes.json().catch(() => [])) || []) as string[];
+      const refList = parsedRefs as string[];
       let chosenRef = '';
 
       if (wavBuffer && wavName) {
@@ -548,6 +571,150 @@ async function synthesizeChatterboxSpeech(params: {
           'Chatterbox tardó más de 120s en responder (procesando en CPU o frase muy larga).'
         );
       }
+      throw err;
+    }
+  }
+
+  // Native support for VozSur Studio / Render endpoints (e.g. https://tts-delivery.onrender.com)
+  let detectedVozSur = false;
+  try {
+    const healthRes = await fetch(`${serverRoot}/api/health`, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (healthRes.ok) {
+      const healthData = (await healthRes.json().catch(() => null)) as {
+        modelTts?: string;
+        chatterboxConfigured?: boolean;
+        chatterboxBackend?: string;
+      } | null;
+      if (
+        healthData &&
+        (typeof healthData.chatterboxBackend === 'string' ||
+          typeof healthData.modelTts === 'string')
+      ) {
+        detectedVozSur = true;
+        const voicesRes = await fetch(`${serverRoot}/api/voices`, {
+          headers: authHeaders,
+          signal: AbortSignal.timeout(8000),
+        }).catch(() => null);
+        const voicesJson = voicesRes?.ok
+          ? ((await voicesRes.json().catch(() => null)) as {
+              voices?: Array<{
+                id?: string;
+                name?: string;
+                sampleAudioUrl?: string;
+              }>;
+            } | null)
+          : null;
+        const voicesList = voicesJson?.voices || [];
+        const targetLower = params.voice.toLowerCase();
+        const matchedVoice =
+          voicesList.find(
+            (v) =>
+              v.id?.toLowerCase() === targetLower ||
+              v.name?.toLowerCase() === targetLower
+          ) || voicesList[0];
+
+        const parseVozSurClip = async (
+          resp: globalThis.Response
+        ): Promise<{ audioBuffer: Buffer; contentType: string; wavUsed: string }> => {
+          const ct = resp.headers.get('content-type') || '';
+          if (ct.includes('audio')) {
+            return {
+              audioBuffer: Buffer.from(await resp.arrayBuffer()),
+              contentType: ct,
+              wavUsed: matchedVoice?.id || params.voice || 'render',
+            };
+          }
+          const json = (await resp.json().catch(() => ({}))) as {
+            error?: string;
+            clip?: { audioUrl?: string };
+            audioUrl?: string;
+            audioBase64?: string;
+            audio?: string;
+          };
+          if (!resp.ok) {
+            throw new Error(json.error || `HTTP ${resp.status}`);
+          }
+          const clipUrl = json.clip?.audioUrl || json.audioUrl;
+          if (clipUrl) {
+            const fullUrl = clipUrl.startsWith('http')
+              ? clipUrl
+              : `${serverRoot}${clipUrl.startsWith('/') ? '' : '/'}${clipUrl}`;
+            const audioRes = await fetch(fullUrl, {
+              headers: authHeaders,
+              signal: AbortSignal.timeout(30000),
+            });
+            if (!audioRes.ok) {
+              throw new Error(`No se pudo descargar audio de Render (HTTP ${audioRes.status}).`);
+            }
+            return {
+              audioBuffer: Buffer.from(await audioRes.arrayBuffer()),
+              contentType: audioRes.headers.get('content-type') || 'audio/wav',
+              wavUsed: matchedVoice?.id || params.voice || 'render',
+            };
+          }
+          const b64 = json.audioBase64 || json.audio;
+          if (b64) {
+            return {
+              audioBuffer: Buffer.from(b64, 'base64'),
+              contentType: 'audio/wav',
+              wavUsed: matchedVoice?.id || params.voice || 'render',
+            };
+          }
+          throw new Error(json.error || 'Render no devolvió audio.');
+        };
+
+        if (healthData.chatterboxConfigured) {
+          const clonedVoice =
+            voicesList.find((v) => v.sampleAudioUrl && v.id === matchedVoice?.id) ||
+            voicesList.find((v) => Boolean(v.sampleAudioUrl));
+          if (clonedVoice?.id) {
+            const cbRes = await fetch(`${serverRoot}/api/tts/chatterbox`, {
+              method: 'POST',
+              headers: {
+                ...authHeaders,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                voiceId: clonedVoice.id,
+                text: params.text,
+                chatterboxSettings: { exaggeration, cfgWeight },
+              }),
+              signal: AbortSignal.timeout(120000),
+            });
+            return await parseVozSurClip(cbRes);
+          }
+        }
+
+        const singleRes = await fetch(`${serverRoot}/api/tts/single`, {
+          method: 'POST',
+          headers: {
+            ...authHeaders,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            voiceId: matchedVoice?.id || 'camila-ar',
+            text: params.text,
+            includePauses: true,
+          }),
+          signal: AbortSignal.timeout(45000),
+        });
+        try {
+          return await parseVozSurClip(singleRes);
+        } catch (singleErr) {
+          const detail =
+            singleErr instanceof Error ? singleErr.message : String(singleErr);
+          const prefix = healthData.chatterboxConfigured
+            ? 'Render falló al sintetizar'
+            : 'Render tiene Chatterbox sin configurar (chatterboxConfigured: false) y su endpoint de voz devolvió';
+          throw new Error(`${prefix}: ${detail}`);
+        }
+      }
+    }
+  } catch (err) {
+    if (detectedVozSur) {
       throw err;
     }
   }
@@ -1726,16 +1893,16 @@ async function startServer(): Promise<void> {
     const rawEndpoint = body.endpointUrl?.trim() || configuredChatterbox;
 
     let engineMode = body.engineMode || getDefaultTtsEngine();
-    if (
-      rawEndpoint.toLowerCase() === 'gemini' ||
-      rawEndpoint.toLowerCase() === 'native'
-    ) {
-      engineMode = 'gemini';
-    } else if (
-      rawEndpoint.startsWith('http://') ||
-      rawEndpoint.startsWith('https://')
-    ) {
-      engineMode = body.engineMode === 'custom' ? 'custom' : 'chatterbox';
+    if (!body.engineMode) {
+      const lowerEndpoint = rawEndpoint.toLowerCase();
+      if (lowerEndpoint === 'gemini' || lowerEndpoint === 'native') {
+        engineMode = 'gemini';
+      } else if (
+        lowerEndpoint.startsWith('http://') ||
+        lowerEndpoint.startsWith('https://')
+      ) {
+        engineMode = 'chatterbox';
+      }
     }
 
     const startMs = Date.now();
