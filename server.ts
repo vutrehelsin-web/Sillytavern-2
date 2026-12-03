@@ -112,7 +112,7 @@ function getDefaultTtsEngine(): 'chatterbox' | 'gemini' | 'custom' {
   if (raw.startsWith('http://') || raw.startsWith('https://')) {
     return 'chatterbox';
   }
-  return getGeminiClient() ? 'gemini' : 'chatterbox';
+  return getGeminiTtsClient() ? 'gemini' : 'chatterbox';
 }
 
 interface GeminiVoiceProfile {
@@ -235,7 +235,9 @@ function getGeminiClient(): GoogleGenAI | null {
 }
 
 function getGeminiTtsClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey =
+    process.env.GEMINI_TTS_API_KEY?.trim() ||
+    process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
@@ -335,7 +337,12 @@ async function synthesizeGeminiSpeech(params: {
         msg.includes('speechConfig') ||
         msg.includes('INVALID_ARGUMENT') ||
         msg.includes('NOT_FOUND') ||
-        msg.includes('404'));
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('404') ||
+        msg.includes('429') ||
+        msg.includes('503'));
     if (!shouldRetryPreview) {
       throw err;
     }
@@ -1425,6 +1432,7 @@ async function startServer(): Promise<void> {
       service: 'sillytavern-voice',
       node: process.version,
       hasGeminiKey: Boolean(getGeminiClient()),
+      hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
       hasChatterboxUrl: Boolean(chatterboxUrl),
       chatterboxUrlConfigured: chatterboxUrl,
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
@@ -1733,6 +1741,7 @@ async function startServer(): Promise<void> {
     const customChatUrl = process.env.CUSTOM_CHAT_BASE_URL?.trim() || '';
     res.json({
       hasGeminiKey: Boolean(getGeminiClient()),
+      hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
       hasChatterboxUrl: Boolean(chatterboxUrl),
       chatterboxUrlConfigured: chatterboxUrl,
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
@@ -1929,7 +1938,7 @@ async function startServer(): Promise<void> {
 
     // Chatterbox / Custom HTTP TTS with optional .wav cloning
     if (!rawEndpoint) {
-      if (fallbackToGemini && getGeminiClient()) {
+      if (fallbackToGemini && getGeminiTtsClient()) {
         try {
           const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
             text,
@@ -1974,7 +1983,7 @@ async function startServer(): Promise<void> {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[TTS][Chatterbox]', msg);
 
-      if (fallbackToGemini && getGeminiClient()) {
+      if (fallbackToGemini && getGeminiTtsClient()) {
         try {
           const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
             text,
