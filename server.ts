@@ -54,11 +54,40 @@ function listWavVoices(): Array<{
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+function normalizeHttpUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower === 'chatterbox' || lower === 'gemini' || lower === 'native') {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^[a-z0-9.-]+(:\d+)?(\/.*)?$/i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  return trimmed;
+}
+
+function isBrokenAiStudioPreviewUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname.startsWith('ais-pre-') &&
+      parsed.hostname.endsWith('.run.app')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function getConfiguredChatterboxUrl(): string {
-  const explicit = process.env.CHATTERBOX_URL?.trim();
-  if (explicit) return explicit;
-  const legacy = process.env.TTS_ENDPOINT_URL?.trim() || '';
-  if (legacy.startsWith('http://') || legacy.startsWith('https://')) {
+  const explicit = normalizeHttpUrl(process.env.CHATTERBOX_URL || '');
+  if (explicit && !isBrokenAiStudioPreviewUrl(explicit)) return explicit;
+  const legacy = normalizeHttpUrl(process.env.TTS_ENDPOINT_URL || '');
+  if (
+    (legacy.startsWith('http://') || legacy.startsWith('https://')) &&
+    !isBrokenAiStudioPreviewUrl(legacy)
+  ) {
     return legacy;
   }
   return '';
@@ -320,7 +349,13 @@ async function synthesizeChatterboxSpeech(params: {
   speed?: number;
 }): Promise<{ audioBuffer: Buffer; contentType: string; wavUsed: string }> {
   const trustedEnv = getConfiguredChatterboxUrl();
-  const validated = await validateExternalUrl(params.endpointUrl, trustedEnv);
+  const normalizedInput = normalizeHttpUrl(params.endpointUrl);
+  if (isBrokenAiStudioPreviewUrl(normalizedInput)) {
+    throw new Error(
+      'La URL actual apunta a un preview privado de AI Studio (ais-pre-...). Cambia la URL por tu servidor Chatterbox real (ej. http://127.0.0.1:8004 o Render).'
+    );
+  }
+  const validated = await validateExternalUrl(normalizedInput, trustedEnv);
   const baseStr = validated.toString().replace(/\/+$/, '');
 
   let wavBuffer: Buffer | null = null;
@@ -356,7 +391,9 @@ async function synthesizeChatterboxSpeech(params: {
 
   const isOpenAiSpeechPath = baseStr.endsWith('/v1/audio/speech');
   const isExplicitTtsPath =
-    baseStr.endsWith('/tts') || baseStr.endsWith('/synthesize');
+    baseStr.endsWith('/tts') ||
+    baseStr.endsWith('/api/tts') ||
+    baseStr.endsWith('/synthesize');
 
   const tryMultipartTts = async (target: string): Promise<globalThis.Response> => {
     const form = new FormData();
@@ -396,6 +433,8 @@ async function synthesizeChatterboxSpeech(params: {
       exaggeration,
       cfg_weight: cfgWeight,
       speed,
+      speed_factor: speed,
+      output_format: 'wav',
       response_format: 'wav',
     };
     if (wavBuffer) {
@@ -420,14 +459,27 @@ async function synthesizeChatterboxSpeech(params: {
     upstream = await tryJsonSpeech(baseStr);
   } else if (isExplicitTtsPath) {
     upstream = await tryMultipartTts(baseStr);
-    if (upstream.status === 415 || upstream.status === 422 || upstream.status === 400) {
+    if ([400, 415, 422].includes(upstream.status)) {
       const retry = await tryJsonSpeech(baseStr);
       if (retry.ok) upstream = retry;
     }
   } else {
     upstream = await tryMultipartTts(`${baseStr}/tts`);
-    if (upstream.status === 404 || upstream.status === 405) {
-      upstream = await tryJsonSpeech(`${baseStr}/v1/audio/speech`);
+    if ([400, 415, 422].includes(upstream.status)) {
+      const retryJsonTts = await tryJsonSpeech(`${baseStr}/tts`);
+      if (retryJsonTts.ok) upstream = retryJsonTts;
+    }
+    if (!upstream.ok && [404, 405, 400, 415, 422].includes(upstream.status)) {
+      const retryOpenAi = await tryJsonSpeech(`${baseStr}/v1/audio/speech`);
+      if (retryOpenAi.ok) {
+        upstream = retryOpenAi;
+      } else if (retryOpenAi.status !== 404) {
+        upstream = retryOpenAi;
+      }
+    }
+    if (!upstream.ok && [404, 405].includes(upstream.status)) {
+      const retryApiTts = await tryMultipartTts(`${baseStr}/api/tts`);
+      if (retryApiTts.ok) upstream = retryApiTts;
     }
   }
 
@@ -1252,6 +1304,45 @@ async function startServer(): Promise<void> {
     }
     return true;
   };
+
+  app.get('/api/tts/detect', async (_req: Request, res: Response) => {
+    const configured = getConfiguredChatterboxUrl();
+    const candidates = [
+      configured,
+      'http://127.0.0.1:8004',
+      'http://127.0.0.1:8005',
+      'http://127.0.0.1:8001',
+      'http://127.0.0.1:5000',
+      'http://127.0.0.1:7860',
+      'http://127.0.0.1:8880',
+    ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+
+    const found: Array<{ url: string; status: number }> = [];
+    await Promise.all(
+      candidates.map(async (rawUrl) => {
+        const clean = rawUrl.replace(/\/+$/, '');
+        const root = clean.replace(/\/(v1\/audio\/speech|api\/tts|tts)$/i, '');
+        for (const probePath of ['/health', '/docs', '/v1/models', '/']) {
+          try {
+            const resp = await fetch(`${root}${probePath}`, {
+              signal: AbortSignal.timeout(1500),
+            });
+            if (resp.status < 500) {
+              found.push({ url: clean, status: resp.status });
+              return;
+            }
+          } catch {
+            // Try next probe
+          }
+        }
+      })
+    );
+
+    res.json({
+      configured,
+      found,
+    });
+  });
 
   app.get('/api/config', (_req: Request, res: Response) => {
     const chatterboxUrl = getConfiguredChatterboxUrl();

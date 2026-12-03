@@ -8,4 +8,4 @@ coverage/
 !.env.example
 # Local secrets written by `elevenlabs onboard`
 /.env
-data/
+/data/

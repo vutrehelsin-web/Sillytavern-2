@@ -73,6 +73,39 @@ export function SettingsView({
     message: string;
   } | null>(null);
 
+  const [detectingTts, setDetectingTts] = useState(false);
+  const [detectedTtsUrls, setDetectedTtsUrls] = useState<string[]>([]);
+  const [ttsDetectMsg, setTtsDetectMsg] = useState<string | null>(null);
+
+  const handleDetectChatterbox = async () => {
+    setDetectingTts(true);
+    setTtsDetectMsg(null);
+    try {
+      const res = await fetch('/api/tts/detect');
+      const data = (await res.json()) as {
+        configured?: string;
+        found?: Array<{ url: string; status: number }>;
+      };
+      const urls = (data.found || []).map((f) => f.url);
+      setDetectedTtsUrls(urls);
+      if (urls.length > 0) {
+        onChangeTtsConfig({
+          engineMode: 'chatterbox',
+          endpointUrl: urls[0],
+        });
+        setTtsDetectMsg(`Chatterbox detectado y seleccionado: ${urls[0]}`);
+      } else {
+        setTtsDetectMsg(
+          'No se detectó ningún Chatterbox local en los puertos 8004/8005/8001/5000/7860. Si está en Render o en otro puerto, escribe la URL manualmente.'
+        );
+      }
+    } catch {
+      setTtsDetectMsg('No se pudo consultar los puertos locales de Chatterbox.');
+    } finally {
+      setDetectingTts(false);
+    }
+  };
+
   const handleDetectOllamaModels = async (overrideBaseUrl?: string) => {
     const base =
       overrideBaseUrl?.trim() ||
@@ -413,6 +446,55 @@ export function SettingsView({
             <span>Motor de Voz (Chatterbox .wav + Voz Integrada)</span>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleDetectChatterbox()}
+              disabled={detectingTts}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+            >
+              {detectingTts && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>Detectar Chatterbox en la VPS</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeTtsConfig({
+                  engineMode: 'chatterbox',
+                  endpointUrl: 'http://127.0.0.1:8004',
+                })
+              }
+              className="px-3 py-1.5 text-xs rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 cursor-pointer"
+            >
+              Usar local :8004
+            </button>
+          </div>
+
+          {detectedTtsUrls.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {detectedTtsUrls.map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  onClick={() =>
+                    onChangeTtsConfig({ engineMode: 'chatterbox', endpointUrl: u })
+                  }
+                  className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
+                    ttsConfig.endpointUrl === u
+                      ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                      : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
+                  }`}
+                >
+                  {u}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {ttsDetectMsg && (
+            <p className="text-xs text-amber-300">{ttsDetectMsg}</p>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -438,7 +520,7 @@ export function SettingsView({
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                URL de tu servidor Chatterbox (opcional si ya está en CHATTERBOX_URL)
+                URL de tu servidor Chatterbox
               </label>
               <input
                 type="text"
@@ -448,7 +530,7 @@ export function SettingsView({
                 }
                 placeholder={
                   serverInfo?.chatterboxUrlConfigured ||
-                  'https://tu-chatterbox.onrender.com (o http://127.0.0.1:8004)'
+                  'http://127.0.0.1:8004 (o https://tu-chatterbox.onrender.com)'
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
               />

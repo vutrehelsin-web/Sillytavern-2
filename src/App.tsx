@@ -249,16 +249,27 @@ export default function App() {
             setServerInfo(configData);
           }
 
+          const cleanEndpoint = (u?: string) =>
+            u && !u.includes('ais-pre-') ? u : '';
           const savedTts = settingsData?.settings?.ttsConfig;
           const savedChat = settingsData?.settings?.chatConfig;
 
           if (savedTts) {
-            setTtsConfig((prev) => ({ ...prev, ...savedTts }));
+            setTtsConfig((prev) => ({
+              ...prev,
+              ...savedTts,
+              endpointUrl:
+                cleanEndpoint(savedTts.endpointUrl) ||
+                cleanEndpoint(prev.endpointUrl) ||
+                cleanEndpoint(configData?.defaultTtsEndpoint),
+            }));
           } else if (configData) {
             setTtsConfig((prev) => ({
               ...prev,
               engineMode: prev.engineMode || configData.defaultTtsEngine,
-              endpointUrl: prev.endpointUrl || configData.defaultTtsEndpoint,
+              endpointUrl:
+                cleanEndpoint(prev.endpointUrl) ||
+                cleanEndpoint(configData.defaultTtsEndpoint),
             }));
           }
 
