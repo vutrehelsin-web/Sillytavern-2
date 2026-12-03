@@ -48,6 +48,7 @@ interface ChatViewProps {
   onResetChat: () => void;
   onToggleAutoPlay: () => void;
   onGoToCharacterEdit: () => void;
+  onOpenChatSettings: () => void;
   audioState: {
     activeMessageId: string | null;
     loadingMessageId: string | null;
@@ -90,6 +91,7 @@ export function ChatView({
   onResetChat,
   onToggleAutoPlay,
   onGoToCharacterEdit,
+  onOpenChatSettings,
   audioState,
   onPlayMessageAudio,
   onTogglePauseAudio,
@@ -149,9 +151,15 @@ export function ChatView({
                 Voz: {voiceSummary}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono-tabular text-slate-400">
-                {activeModelLabel}
-              </span>
+              <button
+                type="button"
+                onClick={onOpenChatSettings}
+                className="font-mono-tabular text-amber-400 hover:text-amber-300 underline decoration-amber-500/40 underline-offset-2 cursor-pointer"
+              >
+                {chatConfig.provider === 'custom'
+                  ? `Ollama/Ext: ${activeModelLabel}`
+                  : activeModelLabel}
+              </button>
             </p>
           </div>
         </div>

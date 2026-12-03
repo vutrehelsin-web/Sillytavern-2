@@ -64,6 +64,130 @@ export function SettingsView({
     audioUrl?: string;
   } | null>(null);
 
+  const [detectedModels, setDetectedModels] = useState<string[]>([]);
+  const [detectingModels, setDetectingModels] = useState(false);
+  const [modelDetectError, setModelDetectError] = useState<string | null>(null);
+  const [testingChat, setTestingChat] = useState(false);
+  const [chatTestResult, setChatTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  const handleDetectOllamaModels = async (overrideBaseUrl?: string) => {
+    const base =
+      overrideBaseUrl?.trim() ||
+      chatConfig.customBaseUrl.trim() ||
+      serverInfo?.defaultCustomBaseUrl ||
+      'http://127.0.0.1:11434/v1';
+    setDetectingModels(true);
+    setModelDetectError(null);
+    try {
+      const res = await fetch(
+        `/api/chat/models?baseUrl=${encodeURIComponent(base)}`
+      );
+      const data = (await res.json()) as {
+        models?: string[];
+        error?: string;
+        baseUrl?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo consultar los modelos.');
+      }
+      const list = Array.isArray(data.models) ? data.models : [];
+      setDetectedModels(list);
+      if (list.length === 0) {
+        setModelDetectError(
+          `Conexión a ${base} sin modelos devueltos. Verifica que Ollama esté encendido y tenga modelos descargados.`
+        );
+      } else if (!chatConfig.customModel.trim()) {
+        const preferred =
+          list.find((m) => /qwen|abliterated|albitrared/i.test(m)) || list[0];
+        onChangeChatConfig({ customModel: preferred });
+      }
+    } catch (err) {
+      setModelDetectError(
+        err instanceof Error ? err.message : 'Error consultando Ollama.'
+      );
+    } finally {
+      setDetectingModels(false);
+    }
+  };
+
+  const handleUseLocalOllama = () => {
+    const localUrl =
+      chatConfig.customBaseUrl.trim() ||
+      serverInfo?.defaultCustomBaseUrl ||
+      'http://127.0.0.1:11434/v1';
+    onChangeChatConfig({
+      provider: 'custom',
+      customBaseUrl: localUrl,
+    });
+    void handleDetectOllamaModels(localUrl);
+  };
+
+  const handleTestChatConnection = async () => {
+    setTestingChat(true);
+    setChatTestResult(null);
+    try {
+      const modelName =
+        chatConfig.provider === 'custom'
+          ? chatConfig.customModel.trim() || 'qwen2.5'
+          : chatConfig.geminiModel;
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: chatConfig.provider,
+          model: modelName,
+          customBaseUrl: chatConfig.customBaseUrl,
+          temperature: chatConfig.temperature,
+          maxTokens: 120,
+          character: { name: activeCharacter.name },
+          userPersona: { name: 'admin' },
+          messages: [{ role: 'user', content: 'Responde solo con: Conexión lista.' }],
+        }),
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || `HTTP ${res.status}`);
+      }
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error('Stream vacío.');
+      const decoder = new TextDecoder();
+      let buf = '';
+      let reply = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const events = buf.split('\n\n');
+        buf = events.pop() ?? '';
+        for (const evt of events) {
+          const line = evt.split('\n').find((l) => l.startsWith('data:'))?.slice(5).trim();
+          if (!line) continue;
+          try {
+            const p = JSON.parse(line) as { token?: string; error?: string };
+            if (p.error) throw new Error(p.error);
+            if (p.token) reply += p.token;
+          } catch (e) {
+            if (e instanceof Error && !e.message.includes('JSON')) throw e;
+          }
+        }
+      }
+      setChatTestResult({
+        ok: true,
+        message: reply.trim() || 'Respuesta recibida correctamente.',
+      });
+    } catch (err) {
+      setChatTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Falló la prueba de chat.',
+      });
+    } finally {
+      setTestingChat(false);
+    }
+  };
+
   const handleLoadFile = async (file: File | undefined) => {
     if (!file) return;
     setBundleMsg(null);
@@ -512,39 +636,136 @@ export function SettingsView({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  URL Base OpenAI-compatible
-                </label>
-                <input
-                  type="url"
-                  value={chatConfig.customBaseUrl}
-                  onChange={(e) =>
-                    onChangeChatConfig({ customBaseUrl: e.target.value })
-                  }
-                  placeholder={
-                    serverInfo?.defaultCustomBaseUrl ||
-                    'http://127.0.0.1:11434/v1'
-                  }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                />
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleUseLocalOllama}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                >
+                  Usar Ollama local (127.0.0.1:11434/v1)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDetectOllamaModels()}
+                  disabled={detectingModels}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 disabled:opacity-50 cursor-pointer"
+                >
+                  {detectingModels && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>Detectar modelos en Ollama</span>
+                </button>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Nombre del modelo
-                </label>
-                <input
-                  type="text"
-                  value={chatConfig.customModel}
-                  onChange={(e) =>
-                    onChangeChatConfig({ customModel: e.target.value })
-                  }
-                  placeholder={serverInfo?.defaultCustomModel || 'llama3.1'}
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    URL Base OpenAI-compatible / Ollama
+                  </label>
+                  <input
+                    type="url"
+                    value={chatConfig.customBaseUrl}
+                    onChange={(e) =>
+                      onChangeChatConfig({ customBaseUrl: e.target.value })
+                    }
+                    placeholder={
+                      serverInfo?.defaultCustomBaseUrl ||
+                      'http://127.0.0.1:11434/v1'
+                    }
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Nombre exacto del modelo
+                  </label>
+                  <input
+                    type="text"
+                    value={chatConfig.customModel}
+                    onChange={(e) =>
+                      onChangeChatConfig({ customModel: e.target.value })
+                    }
+                    placeholder={serverInfo?.defaultCustomModel || 'qwen2.5:latest'}
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
               </div>
+
+              {detectedModels.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs text-slate-400">
+                    Modelos detectados (clic para elegir):
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {detectedModels.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => onChangeChatConfig({ customModel: m })}
+                        className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
+                          chatConfig.customModel === m
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                            : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {modelDetectError && (
+                <p className="text-xs text-amber-300">{modelDetectError}</p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Memoria de mensajes recientes
+                  </label>
+                  <input
+                    type="number"
+                    min={4}
+                    max={60}
+                    value={chatConfig.contextDepth}
+                    onChange={(e) =>
+                      onChangeChatConfig({
+                        contextDepth: Math.min(60, Math.max(4, Number(e.target.value) || 20)),
+                      })
+                    }
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    onClick={() => void handleTestChatConnection()}
+                    disabled={testingChat}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  >
+                    {testingChat ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
+                    <span>{testingChat ? 'Probando...' : 'Probar conexión con el chat'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {chatTestResult && (
+                <div
+                  className={`rounded-lg border px-4 py-2.5 text-xs ${
+                    chatTestResult.ok
+                      ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
+                      : 'border-red-800/70 bg-red-950/40 text-red-200'
+                  }`}
+                >
+                  {chatTestResult.message}
+                </div>
+              )}
             </div>
           )}
 

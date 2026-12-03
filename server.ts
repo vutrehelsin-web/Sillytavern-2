@@ -19,6 +19,7 @@ const PORT = process.argv.includes('--port=8000')
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
+const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
 
 function ensureDataDirs(): void {
   fs.mkdirSync(VOICES_DIR, { recursive: true });
@@ -484,6 +485,17 @@ function isPrivateIp(ip: string): boolean {
   return true;
 }
 
+function isBlockedMetadataIp(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  return (
+    lower.startsWith('169.254.') ||
+    lower.startsWith('::ffff:169.254.') ||
+    lower.startsWith('fe80:') ||
+    lower === '0.0.0.0' ||
+    lower === '::'
+  );
+}
+
 async function validateExternalUrl(
   rawUrl: string,
   trustedEnvUrl?: string
@@ -503,20 +515,20 @@ async function validateExternalUrl(
   }
 
   const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'metadata.google.internal') {
+    throw new Error('Host de metadata no permitido.');
+  }
+  if (net.isIP(hostname)) {
+    if (isBlockedMetadataIp(hostname)) {
+      throw new Error('IP de metadata no permitida.');
+    }
+    return parsed;
+  }
   if (
     hostname === 'localhost' ||
     hostname.endsWith('.localhost') ||
-    hostname.endsWith('.local') ||
-    hostname.endsWith('.internal')
+    hostname === 'host.docker.internal'
   ) {
-    throw new Error(
-      'Las URLs locales desde el navegador requieren configurarse en CHATTERBOX_URL en el servidor.'
-    );
-  }
-  if (net.isIP(hostname)) {
-    if (isPrivateIp(hostname)) {
-      throw new Error('IP privada no permitida desde el navegador.');
-    }
     return parsed;
   }
   try {
@@ -525,8 +537,8 @@ async function validateExternalUrl(
       throw new Error('No se pudo resolver el dominio de la URL.');
     }
     for (const record of records) {
-      if (isPrivateIp(record.address)) {
-        throw new Error('La URL apunta a una IP privada no permitida.');
+      if (isBlockedMetadataIp(record.address)) {
+        throw new Error('La URL apunta a una IP no permitida.');
       }
     }
   } catch (err) {
@@ -687,8 +699,13 @@ async function handleGeminiChat(
     return;
   }
 
-  const allowedModels = new Set(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
-  const selectedModel = allowedModels.has(model) ? model : 'gemini-4-hydrogen';
+  const allowedModels = new Set(['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']);
+  const primaryModel = allowedModels.has(model) ? model : 'gemini-4-hydrogen';
+  const fallbackChain = [
+    primaryModel,
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
+  ].filter((m, idx, arr) => arr.indexOf(m) === idx);
 
   const contents = messages.map((m) => ({
     role: m.role === 'assistant' ? 'model' : 'user',
@@ -710,30 +727,46 @@ async function handleGeminiChat(
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
 
-  try {
-    const stream = await ai.models.generateContentStream({
-      model: selectedModel,
-      contents,
-      config: {
-        systemInstruction,
-      },
-    });
+  let lastErrorMessage = 'Error al generar respuesta.';
+  for (const candidateModel of fallbackChain) {
+    let emittedToken = false;
+    try {
+      const stream = await ai.models.generateContentStream({
+        model: candidateModel,
+        contents,
+        config: {
+          systemInstruction,
+        },
+      });
 
-    for await (const chunk of stream) {
-      if (chunk.text) {
-        writeSseEvent(res, { token: chunk.text });
+      for await (const chunk of stream) {
+        if (chunk.text) {
+          emittedToken = true;
+          writeSseEvent(res, { token: chunk.text });
+        }
+      }
+      writeSseEvent(res, { done: true, model: candidateModel });
+      res.end();
+      return;
+    } catch (err) {
+      lastErrorMessage = err instanceof Error ? err.message : 'Error al generar respuesta.';
+      const isRetryable =
+        !emittedToken &&
+        (lastErrorMessage.includes('503') ||
+          lastErrorMessage.includes('UNAVAILABLE') ||
+          lastErrorMessage.includes('429') ||
+          lastErrorMessage.includes('high demand'));
+      if (!isRetryable) {
+        break;
       }
     }
-    writeSseEvent(res, { done: true, model: selectedModel });
+  }
+
+  if (!res.headersSent) {
+    res.status(500).json({ error: lastErrorMessage });
+  } else {
+    writeSseEvent(res, { error: lastErrorMessage });
     res.end();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error al generar respuesta.';
-    if (!res.headersSent) {
-      res.status(500).json({ error: message });
-    } else {
-      writeSseEvent(res, { error: message });
-      res.end();
-    }
   }
 }
 
@@ -749,7 +782,7 @@ async function handleCustomChat(
   if (!rawBase) {
     res.status(400).json({
       error:
-        'Falta la URL del modelo de chat externo (ej. http://127.0.0.1:11434/v1 o OpenRouter).',
+        'Falta la URL del servidor de chat (ej. http://127.0.0.1:11434/v1 para Ollama).',
     });
     return;
   }
@@ -768,12 +801,15 @@ async function handleCustomChat(
   }
 
   const normalized = validatedBase.toString().replace(/\/+$/, '');
-  const targetUrl = normalized.endsWith('/chat/completions')
+  const isNativeOllamaChat = normalized.endsWith('/api/chat');
+  const targetUrl = isNativeOllamaChat || normalized.endsWith('/chat/completions')
     ? normalized
-    : `${normalized}/chat/completions`;
+    : normalized.endsWith('/v1')
+      ? `${normalized}/chat/completions`
+      : `${normalized}/v1/chat/completions`;
 
   const modelName =
-    body.model?.trim() || process.env.CUSTOM_CHAT_MODEL?.trim() || 'gpt-4o-mini';
+    body.model?.trim() || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen2.5';
   const apiKey = process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
 
   const openAiMessages: Array<{
@@ -801,29 +837,45 @@ async function handleCustomChat(
     headers.Authorization = `Bearer ${apiKey}`;
   }
 
+  const temperature =
+    typeof body.temperature === 'number'
+      ? Math.min(2, Math.max(0, body.temperature))
+      : 0.85;
+  const maxTokens =
+    typeof body.maxTokens === 'number'
+      ? Math.min(4096, Math.max(64, body.maxTokens))
+      : 700;
+
+  const requestBody = isNativeOllamaChat
+    ? {
+        model: modelName,
+        messages: openAiMessages,
+        stream: true,
+        options: {
+          temperature,
+          num_predict: maxTokens,
+          repeat_penalty: 1.12,
+        },
+      }
+    : {
+        model: modelName,
+        messages: openAiMessages,
+        temperature,
+        max_tokens: maxTokens,
+        stream: true,
+      };
+
   try {
     const upstream = await fetch(targetUrl, {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        model: modelName,
-        messages: openAiMessages,
-        temperature:
-          typeof body.temperature === 'number'
-            ? Math.min(2, Math.max(0, body.temperature))
-            : 0.85,
-        max_tokens:
-          typeof body.maxTokens === 'number'
-            ? Math.min(4096, Math.max(64, body.maxTokens))
-            : 700,
-        stream: true,
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     if (!upstream.ok) {
       const errText = await upstream.text();
       res.status(upstream.status).json({
-        error: `El servidor de chat devolvió ${upstream.status}: ${errText.slice(0, 300)}`,
+        error: `El servidor de chat (${modelName}) devolvió ${upstream.status}: ${errText.slice(0, 300)}`,
       });
       return;
     }
@@ -836,10 +888,16 @@ async function handleCustomChat(
     if (contentType.includes('application/json')) {
       const data = (await upstream.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
+        message?: { content?: string };
       };
-      const text = data.choices?.[0]?.message?.content || '';
+      const text =
+        data.choices?.[0]?.message?.content || data.message?.content || '';
       if (text) {
         writeSseEvent(res, { token: text });
+      } else {
+        writeSseEvent(res, {
+          error: `El modelo "${modelName}" devolvió una respuesta vacía.`,
+        });
       }
       writeSseEvent(res, { done: true, model: modelName });
       res.end();
@@ -855,6 +913,7 @@ async function handleCustomChat(
     const reader = upstream.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let receivedTokens = 0;
 
     while (true) {
       const { value, done } = await reader.read();
@@ -865,21 +924,32 @@ async function handleCustomChat(
 
       for (const rawLine of lines) {
         const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const dataPart = line.slice(5).trim();
-        if (dataPart === '[DONE]') continue;
+        if (!line) continue;
+        const dataPart = line.startsWith('data:') ? line.slice(5).trim() : line;
+        if (!dataPart || dataPart === '[DONE]') continue;
         try {
           const parsed = JSON.parse(dataPart) as {
             choices?: Array<{
               delta?: { content?: string };
               message?: { content?: string };
             }>;
+            message?: { content?: string };
+            response?: string;
+            error?: string;
           };
+          if (parsed.error) {
+            writeSseEvent(res, { error: parsed.error });
+            res.end();
+            return;
+          }
           const token =
             parsed.choices?.[0]?.delta?.content ??
             parsed.choices?.[0]?.message?.content ??
+            parsed.message?.content ??
+            parsed.response ??
             '';
           if (token) {
+            receivedTokens += 1;
             writeSseEvent(res, { token });
           }
         } catch {
@@ -888,7 +958,13 @@ async function handleCustomChat(
       }
     }
 
-    writeSseEvent(res, { done: true, model: modelName });
+    if (receivedTokens === 0) {
+      writeSseEvent(res, {
+        error: `El modelo "${modelName}" terminó sin emitir texto.`,
+      });
+    } else {
+      writeSseEvent(res, { done: true, model: modelName });
+    }
     res.end();
   } catch (err) {
     const message =
@@ -1030,6 +1106,36 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/settings', (_req: Request, res: Response) => {
+    try {
+      if (!fs.existsSync(SETTINGS_FILE)) {
+        res.json({ settings: null });
+        return;
+      }
+      const raw = fs.readFileSync(SETTINGS_FILE, 'utf-8');
+      res.json({ settings: JSON.parse(raw) });
+    } catch {
+      res.json({ settings: null });
+    }
+  });
+
+  app.put('/api/settings', (req: Request, res: Response) => {
+    try {
+      ensureDataDirs();
+      const body = req.body;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'Configuración inválida.' });
+        return;
+      }
+      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(body, null, 2), 'utf-8');
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo guardar settings.json',
+      });
+    }
+  });
+
   // Chatterbox WAV voice reference library
   app.get('/api/wav-voices', (_req: Request, res: Response) => {
     try {
@@ -1149,6 +1255,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/config', (_req: Request, res: Response) => {
     const chatterboxUrl = getConfiguredChatterboxUrl();
+    const customChatUrl = process.env.CUSTOM_CHAT_BASE_URL?.trim() || '';
     res.json({
       hasGeminiKey: Boolean(getGeminiClient()),
       hasChatterboxUrl: Boolean(chatterboxUrl),
@@ -1157,9 +1264,86 @@ async function startServer(): Promise<void> {
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
       defaultTtsEngine: getDefaultTtsEngine(),
       defaultTtsEndpoint: chatterboxUrl,
-      defaultCustomBaseUrl: process.env.CUSTOM_CHAT_BASE_URL?.trim() || '',
+      defaultChatProvider: customChatUrl ? 'custom' : 'gemini',
+      defaultCustomBaseUrl: customChatUrl,
       defaultCustomModel: process.env.CUSTOM_CHAT_MODEL?.trim() || '',
       lanUrls: getLanUrls(),
+    });
+  });
+
+  app.get('/api/chat/models', async (req: Request, res: Response) => {
+    const rawBase =
+      (typeof req.query.baseUrl === 'string' && req.query.baseUrl.trim()) ||
+      process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
+      'http://127.0.0.1:11434/v1';
+
+    let validatedBase: URL;
+    try {
+      validatedBase = await validateExternalUrl(
+        rawBase,
+        process.env.CUSTOM_CHAT_BASE_URL
+      );
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'URL inválida.',
+        models: [],
+      });
+      return;
+    }
+
+    const originRoot = `${validatedBase.protocol}//${validatedBase.host}`;
+    const baseClean = validatedBase.toString().replace(/\/+$/, '');
+    const apiKey = process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+    const headers: Record<string, string> = {};
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const discovered = new Set<string>();
+
+    // Try Ollama native /api/tags first
+    try {
+      const tagsRes = await fetch(`${originRoot}/api/tags`, {
+        headers,
+        signal: AbortSignal.timeout(4000),
+      });
+      if (tagsRes.ok) {
+        const data = (await tagsRes.json()) as {
+          models?: Array<{ name?: string; model?: string }>;
+        };
+        for (const m of data.models || []) {
+          const name = m.name || m.model;
+          if (name) discovered.add(name);
+        }
+      }
+    } catch {
+      // Ignore if not Ollama
+    }
+
+    // Try OpenAI /v1/models
+    if (discovered.size === 0) {
+      const modelsUrl = baseClean.endsWith('/v1')
+        ? `${baseClean}/models`
+        : `${originRoot}/v1/models`;
+      try {
+        const v1Res = await fetch(modelsUrl, {
+          headers,
+          signal: AbortSignal.timeout(4000),
+        });
+        if (v1Res.ok) {
+          const data = (await v1Res.json()) as {
+            data?: Array<{ id?: string }>;
+          };
+          for (const m of data.data || []) {
+            if (m.id) discovered.add(m.id);
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    res.json({
+      baseUrl: baseClean,
+      models: Array.from(discovered),
     });
   });
 

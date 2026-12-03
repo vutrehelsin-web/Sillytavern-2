@@ -99,6 +99,7 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [serverHydrated, setServerHydrated] = useState(false);
+  const [settingsHydrated, setSettingsHydrated] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -214,28 +215,70 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [unifiedBundle, serverHydrated]);
 
-  // Load config, wav voices, and server workspace on mount
+  // Sync ttsConfig & chatConfig to server so Ollama/Chatterbox config persists across devices
+  useEffect(() => {
+    if (!settingsHydrated) return;
+    const timer = setTimeout(() => {
+      void fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttsConfig, chatConfig }),
+      }).catch(() => {
+        // Ignore offline/transient save error
+      });
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [ttsConfig, chatConfig, settingsHydrated]);
+
+  // Load config, wav voices, saved settings, and server workspace on mount
   useEffect(() => {
     void refreshWavVoices();
 
-    fetch('/api/config')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: ServerConfigInfo | null) => {
-        if (!data) return;
-        setServerInfo(data);
-        setTtsConfig((prev) => ({
-          ...prev,
-          engineMode: prev.engineMode || data.defaultTtsEngine,
-          endpointUrl: prev.endpointUrl || data.defaultTtsEndpoint,
-        }));
-        setChatConfig((prev) => ({
-          ...prev,
-          customBaseUrl: prev.customBaseUrl || data.defaultCustomBaseUrl,
-          customModel: prev.customModel || data.defaultCustomModel,
-        }));
-      })
-      .catch(() => {
-        // Ignore startup check error
+    const hasLocalChatConfig = Boolean(localStorage.getItem(STORAGE_KEYS.chatConfig));
+
+    Promise.all([
+      fetch('/api/config').then((res) => (res.ok ? res.json() : null)).catch(() => null),
+      fetch('/api/settings').then((res) => (res.ok ? res.json() : null)).catch(() => null),
+    ])
+      .then(
+        ([configData, settingsData]: [
+          ServerConfigInfo | null,
+          { settings?: { ttsConfig?: Partial<TtsConfig>; chatConfig?: Partial<ChatModelConfig> } } | null,
+        ]) => {
+          if (configData) {
+            setServerInfo(configData);
+          }
+
+          const savedTts = settingsData?.settings?.ttsConfig;
+          const savedChat = settingsData?.settings?.chatConfig;
+
+          if (savedTts) {
+            setTtsConfig((prev) => ({ ...prev, ...savedTts }));
+          } else if (configData) {
+            setTtsConfig((prev) => ({
+              ...prev,
+              engineMode: prev.engineMode || configData.defaultTtsEngine,
+              endpointUrl: prev.endpointUrl || configData.defaultTtsEndpoint,
+            }));
+          }
+
+          if (savedChat) {
+            setChatConfig((prev) => ({ ...prev, ...savedChat }));
+          } else if (configData) {
+            setChatConfig((prev) => ({
+              ...prev,
+              provider:
+                !hasLocalChatConfig && configData.defaultChatProvider
+                  ? configData.defaultChatProvider
+                  : prev.provider,
+              customBaseUrl: prev.customBaseUrl || configData.defaultCustomBaseUrl,
+              customModel: prev.customModel || configData.defaultCustomModel,
+            }));
+          }
+        }
+      )
+      .finally(() => {
+        setSettingsHydrated(true);
       });
 
     fetch('/api/workspace')
@@ -407,9 +450,16 @@ export default function App() {
     targetMsgId: string;
     swipeIndex: number;
     continueMode?: boolean;
+    isNewPlaceholder?: boolean;
   }) => {
-    const { char, historyForPrompt, targetMsgId, swipeIndex, continueMode } =
-      params;
+    const {
+      char,
+      historyForPrompt,
+      targetMsgId,
+      swipeIndex,
+      continueMode,
+      isNewPlaceholder,
+    } = params;
     setIsGenerating(true);
     setChatError(null);
 
@@ -431,7 +481,7 @@ export default function App() {
 
     const modelName =
       chatConfig.provider === 'custom'
-        ? chatConfig.customModel.trim() || 'modelo-externo'
+        ? chatConfig.customModel.trim() || 'qwen2.5'
         : chatConfig.geminiModel;
 
     let accumulated = '';
@@ -507,6 +557,7 @@ export default function App() {
               token?: string;
               error?: string;
               done?: boolean;
+              model?: string;
             };
             if (parsed.error) {
               throw new Error(parsed.error);
@@ -522,7 +573,7 @@ export default function App() {
                     ...m,
                     swipes: nextSwipes,
                     swipeIndex,
-                    modelUsed: modelName,
+                    modelUsed: parsed.model || modelName,
                   };
                 })
               );
@@ -535,11 +586,32 @@ export default function App() {
         }
       }
 
+      if (!accumulated.trim()) {
+        throw new Error('El modelo no devolvió texto.');
+      }
+
       if (ttsConfig.autoPlay && accumulated.trim()) {
         const cacheKey = `${targetMsgId}:${swipeIndex}`;
         void handlePlayMessageAudio(cacheKey, accumulated, char);
       }
     } catch (err) {
+      if (!accumulated.trim()) {
+        // Remove empty placeholder/swipe so failed turns never jam the chat thread
+        updateSessionMessages(char.id, (prev) => {
+          if (isNewPlaceholder) {
+            return prev.filter((m) => m.id !== targetMsgId);
+          }
+          return prev.map((m) => {
+            if (m.id !== targetMsgId || m.swipes.length <= 1) return m;
+            const nextSwipes = m.swipes.filter((_, idx) => idx !== swipeIndex);
+            return {
+              ...m,
+              swipes: nextSwipes,
+              swipeIndex: Math.min(nextSwipes.length - 1, Math.max(0, swipeIndex - 1)),
+            };
+          });
+        });
+      }
       if ((err as Error).name !== 'AbortError') {
         const msg =
           err instanceof Error ? err.message : 'No se pudo generar la respuesta.';
@@ -553,6 +625,9 @@ export default function App() {
 
   const handleSendMessage = async (text: string) => {
     const char = activeCharacter;
+    const cleanExisting = currentMessages.filter(
+      (m) => (m.swipes[m.swipeIndex] ?? '').trim().length > 0
+    );
     const userMsg: ChatMessage = {
       id: `msg-u-${Date.now().toString(36)}`,
       role: 'user',
@@ -569,7 +644,7 @@ export default function App() {
       timestamp: Date.now() + 1,
     };
 
-    const nextHistory = [...currentMessages, userMsg];
+    const nextHistory = [...cleanExisting, userMsg];
     updateSessionMessages(char.id, () => [...nextHistory, assistantPlaceholder]);
 
     await runCompletionStream({
@@ -577,11 +652,15 @@ export default function App() {
       historyForPrompt: nextHistory,
       targetMsgId: assistantMsgId,
       swipeIndex: 0,
+      isNewPlaceholder: true,
     });
   };
 
   const handleContinue = async () => {
     const char = activeCharacter;
+    const cleanExisting = currentMessages.filter(
+      (m) => (m.swipes[m.swipeIndex] ?? '').trim().length > 0
+    );
     const assistantMsgId = `msg-a-${Date.now().toString(36)}`;
     const assistantPlaceholder: ChatMessage = {
       id: assistantMsgId,
@@ -590,7 +669,7 @@ export default function App() {
       swipeIndex: 0,
       timestamp: Date.now(),
     };
-    const history = [...currentMessages];
+    const history = [...cleanExisting];
     updateSessionMessages(char.id, () => [...history, assistantPlaceholder]);
 
     await runCompletionStream({
@@ -599,6 +678,7 @@ export default function App() {
       targetMsgId: assistantMsgId,
       swipeIndex: 0,
       continueMode: true,
+      isNewPlaceholder: true,
     });
   };
 
@@ -617,13 +697,16 @@ export default function App() {
       )
     );
 
-    const historyBefore = currentMessages.slice(0, idx);
+    const historyBefore = currentMessages
+      .slice(0, idx)
+      .filter((m) => (m.swipes[m.swipeIndex] ?? '').trim().length > 0);
     await runCompletionStream({
       char,
       historyForPrompt: historyBefore,
       targetMsgId: messageId,
       swipeIndex: nextSwipeIndex,
       continueMode: historyBefore.length === 0,
+      isNewPlaceholder: false,
     });
   };
 
@@ -922,18 +1005,27 @@ export default function App() {
         {/* Active Viewport */}
         <main className="flex-1 min-w-0 flex flex-col min-h-0">
           {chatError && activeTab === 'chat' && (
-            <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-2.5 bg-red-950/50 border-b border-red-800/60 text-xs text-red-200">
-              <p className="min-w-0">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 bg-red-950/50 border-b border-red-800/60 text-xs text-red-200">
+              <p className="min-w-0 flex-1">
                 <span className="font-semibold text-red-300">Error de chat: </span>
                 {chatError}
               </p>
-              <button
-                type="button"
-                onClick={() => setChatError(null)}
-                className="px-2.5 py-1 rounded border border-red-700/70 text-red-200 hover:bg-red-900/40 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Cerrar
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  className="px-2.5 py-1 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Cambiar a Ollama / Modelo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChatError(null)}
+                  className="px-2.5 py-1 rounded border border-red-700/70 text-red-200 hover:bg-red-900/40 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
             </div>
           )}
 
@@ -958,6 +1050,7 @@ export default function App() {
                 setTtsConfig((prev) => ({ ...prev, autoPlay: !prev.autoPlay }))
               }
               onGoToCharacterEdit={() => setActiveTab('characters')}
+              onOpenChatSettings={() => setActiveTab('settings')}
               audioState={{
                 activeMessageId,
                 loadingMessageId,

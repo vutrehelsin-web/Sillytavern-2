@@ -104,6 +104,7 @@ export interface ServerConfigInfo {
   hasTtsApiKey: boolean;
   defaultTtsEngine: TtsEngineMode;
   defaultTtsEndpoint: string;
+  defaultChatProvider?: ChatProvider;
   defaultCustomBaseUrl: string;
   defaultCustomModel: string;
   lanUrls?: string[];
