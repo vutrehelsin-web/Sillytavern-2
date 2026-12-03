@@ -1,4 +1,5 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ override: true });
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
@@ -96,7 +97,15 @@ function isBrokenAiStudioPreviewUrl(url: string): boolean {
 }
 
 function getElevenLabsApiKey(): string {
-  return process.env.ELEVENLABS_API_KEY?.trim() || '';
+  const cleaned = (process.env.ELEVENLABS_API_KEY || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^Bearer\s+/i, '')
+    .trim();
+  if (!cleaned || cleaned === 'TU_CLAVE_SK_REAL' || cleaned === 'TU_ELEVENLABS_API_KEY') {
+    return '';
+  }
+  return cleaned;
 }
 
 function getConfiguredChatterboxUrl(): string {
@@ -544,36 +553,53 @@ async function synthesizeElevenLabsSpeech(params: {
       ? Math.min(1.0, Math.max(0.0, params.exaggeration * 0.7))
       : 0.3;
 
-  const modelId =
+  const primaryModelId =
     process.env.ELEVENLABS_MODEL_ID?.trim() || 'eleven_multilingual_v2';
+  const candidateModels =
+    primaryModelId === 'eleven_multilingual_v2'
+      ? ['eleven_multilingual_v2']
+      : [primaryModelId, 'eleven_multilingual_v2'];
 
-  const ttsRes = await fetch(
-    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(resolvedVoiceId)}?output_format=mp3_44100_128`,
-    {
-      method: 'POST',
-      headers: {
-        'xi-api-key': apiKey,
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
-      },
-      body: JSON.stringify({
-        text: params.text,
-        model_id: modelId,
-        voice_settings: {
-          stability,
-          similarity_boost: similarityBoost,
-          style,
-          use_speaker_boost: true,
-        },
-      }),
-      signal: AbortSignal.timeout(45000),
+  let ttsRes: globalThis.Response | null = null;
+  let lastErrText = '';
+  for (const modelId of candidateModels) {
+    const voiceSettings: Record<string, unknown> = {
+      stability,
+      similarity_boost: similarityBoost,
+      style,
+    };
+    if (modelId !== 'eleven_v3') {
+      voiceSettings.use_speaker_boost = true;
     }
-  );
 
-  if (!ttsRes.ok) {
-    const errText = await ttsRes.text().catch(() => '');
+    ttsRes = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(resolvedVoiceId)}?output_format=mp3_44100_128`,
+      {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify({
+          text: params.text,
+          model_id: modelId,
+          voice_settings: voiceSettings,
+        }),
+        signal: AbortSignal.timeout(45000),
+      }
+    );
+
+    if (ttsRes.ok) break;
+    lastErrText = await ttsRes.text().catch(() => '');
+    if (![400, 404, 422].includes(ttsRes.status)) {
+      break;
+    }
+  }
+
+  if (!ttsRes || !ttsRes.ok) {
     throw new Error(
-      `ElevenLabs devolvió HTTP ${ttsRes.status}${errText ? `: ${errText.slice(0, 260)}` : ''}`
+      `ElevenLabs devolvió HTTP ${ttsRes?.status || 502}${lastErrText ? `: ${lastErrText.slice(0, 260)}` : ''}`
     );
   }
 
