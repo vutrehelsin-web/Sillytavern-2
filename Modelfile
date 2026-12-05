@@ -1,0 +1,7 @@
+FROM qwen3.5:0.8b
+
+# Ajustes para mantener el hilo y evitar repeticiones
+PARAMETER temperature 0.85
+PARAMETER top_p 0.9
+PARAMETER repeat_penalty 1.12
+PARAMETER num_ctx 8192
