@@ -91,9 +91,17 @@ export default function App() {
   const [ttsConfig, setTtsConfig] = useState<TtsConfig>(() =>
     readStored(STORAGE_KEYS.ttsConfig, DEFAULT_TTS_CONFIG)
   );
-  const [chatConfig, setChatConfig] = useState<ChatModelConfig>(() =>
-    readStored(STORAGE_KEYS.chatConfig, DEFAULT_CHAT_CONFIG)
-  );
+  const [chatConfig, setChatConfig] = useState<ChatModelConfig>(() => {
+    const stored = readStored(STORAGE_KEYS.chatConfig, DEFAULT_CHAT_CONFIG);
+    const cleanBase = (stored.customBaseUrl || '').trim().replace(/\/v1\/?$/, '');
+    return {
+      ...DEFAULT_CHAT_CONFIG,
+      ...stored,
+      provider: 'custom',
+      customBaseUrl: cleanBase || 'http://127.0.0.1:11434',
+      customModel: (stored.customModel || '').trim() || 'qwen-uncensored',
+    };
+  });
   const [sessions, setSessions] = useState<Record<string, ChatSession>>(() =>
     readStored(STORAGE_KEYS.sessions, {})
   );
@@ -283,16 +291,36 @@ export default function App() {
           }
 
           if (savedChat) {
-            setChatConfig((prev) => ({ ...prev, ...savedChat }));
+            setChatConfig((prev) => {
+              const rawUrl = (
+                savedChat.customBaseUrl ||
+                prev.customBaseUrl ||
+                configData?.defaultCustomBaseUrl ||
+                'http://127.0.0.1:11434'
+              ).trim();
+              const cleanUrl = rawUrl.replace(/\/v1\/?$/, '') || 'http://127.0.0.1:11434';
+              return {
+                ...prev,
+                ...savedChat,
+                provider: 'custom',
+                customBaseUrl: cleanUrl,
+                customModel:
+                  (savedChat.customModel || '').trim() ||
+                  prev.customModel ||
+                  configData?.defaultCustomModel ||
+                  'qwen-uncensored',
+              };
+            });
           } else if (configData) {
             setChatConfig((prev) => ({
               ...prev,
-              provider:
-                !hasLocalChatConfig && configData.defaultChatProvider
-                  ? configData.defaultChatProvider
-                  : prev.provider,
-              customBaseUrl: prev.customBaseUrl || configData.defaultCustomBaseUrl,
-              customModel: prev.customModel || configData.defaultCustomModel,
+              provider: 'custom',
+              customBaseUrl:
+                (prev.customBaseUrl || configData.defaultCustomBaseUrl || 'http://127.0.0.1:11434')
+                  .trim()
+                  .replace(/\/v1\/?$/, '') || 'http://127.0.0.1:11434',
+              customModel:
+                prev.customModel || configData.defaultCustomModel || 'qwen-uncensored',
             }));
           }
         }
@@ -508,10 +536,10 @@ export default function App() {
       }))
       .filter((m) => m.content.trim().length > 0);
 
-    const modelName =
-      chatConfig.provider === 'custom'
-        ? chatConfig.customModel.trim() || 'qwen-uncensored'
-        : chatConfig.geminiModel;
+    const modelName = chatConfig.customModel.trim() || 'qwen-uncensored';
+    const customBaseUrl =
+      chatConfig.customBaseUrl.trim().replace(/\/v1\/?$/, '') ||
+      'http://127.0.0.1:11434';
 
     let accumulated = '';
 
@@ -521,9 +549,9 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          provider: chatConfig.provider,
+          provider: 'custom',
           model: modelName,
-          customBaseUrl: chatConfig.customBaseUrl,
+          customBaseUrl,
           temperature: chatConfig.temperature,
           maxTokens: chatConfig.maxTokens,
           globalSystemPrompt: chatConfig.globalSystemPrompt,
@@ -860,6 +888,11 @@ export default function App() {
     await apiFetch('/api/workspace', { method: 'DELETE' }).catch(() => {});
     setChatConfig((prev) => ({
       ...prev,
+      provider: 'custom',
+      customBaseUrl:
+        prev.customBaseUrl.trim().replace(/\/v1\/?$/, '') ||
+        'http://127.0.0.1:11434',
+      customModel: prev.customModel.trim() || 'qwen-uncensored',
       temperature: 0.85,
       maxTokens: 900,
       globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
@@ -1058,7 +1091,7 @@ export default function App() {
                   onClick={() => setActiveTab('settings')}
                   className="px-2.5 py-1 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Cambiar a Ollama / Modelo
+                  Configurar Ollama
                 </button>
                 <button
                   type="button"

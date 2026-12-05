@@ -122,9 +122,7 @@ export function ChatView({
   };
 
   const activeModelLabel =
-    chatConfig.provider === 'custom'
-      ? chatConfig.customModel.trim() || 'Modelo externo'
-      : chatConfig.geminiModel;
+    chatConfig.customModel.trim() || 'qwen-uncensored';
 
   const voiceSummary = character.voiceWavFile
     ? `${character.voiceWavFile} (Chatterbox)`
@@ -168,9 +166,7 @@ export function ChatView({
                 onClick={onOpenChatSettings}
                 className="font-mono-tabular text-amber-400 hover:text-amber-300 underline decoration-amber-500/40 underline-offset-2 cursor-pointer"
               >
-                {chatConfig.provider === 'custom'
-                  ? `Ollama/Ext: ${activeModelLabel}`
-                  : activeModelLabel}
+                {`Ollama: ${activeModelLabel}`}
               </button>
             </p>
           </div>

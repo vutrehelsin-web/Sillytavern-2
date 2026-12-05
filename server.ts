@@ -1584,14 +1584,9 @@ async function handleCustomChat(
   postHistoryNote = ''
 ): Promise<void> {
   const rawBase =
-    body.customBaseUrl?.trim() || process.env.CUSTOM_CHAT_BASE_URL?.trim() || '';
-  if (!rawBase) {
-    res.status(400).json({
-      error:
-        'Falta la URL del servidor de chat (ej. http://127.0.0.1:11434/v1 para Ollama).',
-    });
-    return;
-  }
+    body.customBaseUrl?.trim() ||
+    process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
+    'http://127.0.0.1:11434';
 
   let validatedBase: URL;
   try {
@@ -1601,18 +1596,23 @@ async function handleCustomChat(
     );
   } catch (err) {
     res.status(400).json({
-      error: err instanceof Error ? err.message : 'URL del chat inválida.',
+      error: err instanceof Error ? err.message : 'URL de Ollama inválida.',
     });
     return;
   }
 
   const normalized = validatedBase.toString().replace(/\/+$/, '');
-  const isNativeOllamaChat = normalized.endsWith('/api/chat');
-  const targetUrl = isNativeOllamaChat || normalized.endsWith('/chat/completions')
+  const isOllamaHost =
+    validatedBase.port === '11434' ||
+    normalized.endsWith('/api/chat') ||
+    !normalized.endsWith('/v1');
+  const isExplicitOpenAi = normalized.endsWith('/chat/completions');
+  const isNativeOllamaChat = !isExplicitOpenAi && isOllamaHost;
+  const targetUrl = normalized.endsWith('/api/chat') || isExplicitOpenAi
     ? normalized
-    : normalized.endsWith('/v1')
-      ? `${normalized}/chat/completions`
-      : `${normalized}/v1/chat/completions`;
+    : isNativeOllamaChat
+      ? `${normalized.replace(/\/v1$/, '')}/api/chat`
+      : `${normalized}/chat/completions`;
 
   const modelName =
     body.model?.trim() || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored';
@@ -2482,7 +2482,8 @@ async function startServer(): Promise<void> {
 
   app.get('/api/config', (_req: Request, res: Response) => {
     const chatterboxUrl = getConfiguredChatterboxUrl();
-    const customChatUrl = process.env.CUSTOM_CHAT_BASE_URL?.trim() || '';
+    const rawChatUrl = process.env.CUSTOM_CHAT_BASE_URL?.trim() || 'http://127.0.0.1:11434';
+    const customChatUrl = rawChatUrl.replace(/\/v1\/?$/, '') || 'http://127.0.0.1:11434';
     res.json({
       hasGeminiKey: Boolean(getGeminiClient()),
       hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
@@ -2493,9 +2494,9 @@ async function startServer(): Promise<void> {
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
       defaultTtsEngine: getDefaultTtsEngine(),
       defaultTtsEndpoint: chatterboxUrl,
-      defaultChatProvider: customChatUrl ? 'custom' : 'gemini',
+      defaultChatProvider: 'custom',
       defaultCustomBaseUrl: customChatUrl,
-      defaultCustomModel: process.env.CUSTOM_CHAT_MODEL?.trim() || '',
+      defaultCustomModel: process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored',
       lanUrls: getLanUrls(),
     });
   });
@@ -2504,7 +2505,7 @@ async function startServer(): Promise<void> {
     const rawBase =
       (typeof req.query.baseUrl === 'string' && req.query.baseUrl.trim()) ||
       process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
-      'http://127.0.0.1:11434/v1';
+      'http://127.0.0.1:11434';
 
     let validatedBase: URL;
     try {
@@ -2590,29 +2591,16 @@ async function startServer(): Promise<void> {
 
     const systemInstruction = buildSystemInstruction(body);
     const postHistoryNote = buildPostHistoryNote(body);
-    const provider = body.provider === 'custom' ? 'custom' : 'gemini';
     const continueMode = Boolean(body.continueMode);
 
-    if (provider === 'custom') {
-      await handleCustomChat(
-        res,
-        body,
-        systemInstruction,
-        messages,
-        continueMode,
-        postHistoryNote
-      );
-    } else {
-      await handleGeminiChat(
-        res,
-        body.model || 'gemini-4-hydrogen',
-        systemInstruction,
-        messages,
-        continueMode,
-        postHistoryNote,
-        typeof body.temperature === 'number' ? body.temperature : 0.85
-      );
-    }
+    await handleCustomChat(
+      res,
+      body,
+      systemInstruction,
+      messages,
+      continueMode,
+      postHistoryNote
+    );
   });
 
   const handleTtsProxy = async (req: Request, res: Response): Promise<void> => {

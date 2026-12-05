@@ -121,9 +121,9 @@ export const DEFAULT_TTS_CONFIG: TtsConfig = {
 };
 
 export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
-  provider: 'gemini',
+  provider: 'custom',
   geminiModel: 'gemini-4-hydrogen',
-  customBaseUrl: '',
+  customBaseUrl: 'http://127.0.0.1:11434',
   customModel: 'qwen-uncensored',
   contextDepth: 20,
   temperature: 0.85,
