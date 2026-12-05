@@ -137,7 +137,7 @@ export function ChatView({
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#0d1117]">
       {/* Character Context Strip */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-4 px-6 py-3.5 border-b border-slate-800/80 bg-[#121821]">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3.5 border-b border-slate-800/80 bg-[#121821]">
         <div className="flex items-center gap-4 min-w-0">
           <button
             type="button"
@@ -245,7 +245,7 @@ export function ChatView({
       )}
 
       {/* Message Stream */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+      <div className="flex-1 overflow-y-auto px-3 sm:px-8 py-4 sm:py-6">
         <div className="max-w-3xl mx-auto space-y-6">
           {messages.length === 0 && (
             <div className="border border-slate-800 rounded-xl bg-[#141a24] p-8 text-center">
@@ -528,7 +528,7 @@ export function ChatView({
 
       {/* Active Audio Transport Bar */}
       {audioState.activeMessageId && (
-        <div className="shrink-0 border-t border-slate-800 bg-[#121821] px-6 py-2.5">
+        <div className="shrink-0 border-t border-slate-800 bg-[#121821] px-3 sm:px-6 py-2.5">
           <div className="max-w-3xl mx-auto flex items-center gap-4">
             <button
               type="button"
@@ -589,7 +589,7 @@ export function ChatView({
       )}
 
       {/* Composer */}
-      <div className="shrink-0 border-t border-slate-800/90 bg-[#11161f] px-4 sm:px-8 py-4">
+      <div className="shrink-0 border-t border-slate-800/90 bg-[#11161f] px-3 sm:px-8 py-3 sm:py-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <div className="max-w-3xl mx-auto">
           <div className="flex items-end gap-3 bg-[#0d1117] border border-slate-700/80 rounded-xl p-2.5 focus-within:border-amber-500/70 transition-colors">
             <textarea

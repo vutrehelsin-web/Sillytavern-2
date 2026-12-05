@@ -23,6 +23,7 @@ import {
   uploadAvatarImageFile,
   uploadWavVoiceFile,
 } from '../utils/tavernHelpers';
+import { apiFetch } from '../utils/telegram';
 
 interface CharacterEditorViewProps {
   character: CharacterCard;
@@ -79,7 +80,7 @@ export function CharacterEditorView({
 
   const loadElevenVoices = async (refresh = false) => {
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/elevenlabs/voices${refresh ? '?refresh=1' : ''}`
       );
       if (!res.ok) return;
@@ -100,7 +101,7 @@ export function CharacterEditorView({
 
   const loadRenderVoices = async () => {
     try {
-      const res = await fetch('/api/render/voices');
+      const res = await apiFetch('/api/render/voices');
       if (!res.ok) return;
       const data = (await res.json()) as {
         voices?: Array<{ id: string; name: string; cloningEngine: string }>;
@@ -123,7 +124,7 @@ export function CharacterEditorView({
     setCloningToEleven(true);
     setElevenCloneMsg(null);
     try {
-      const res = await fetch('/api/elevenlabs/clone', {
+      const res = await apiFetch('/api/elevenlabs/clone', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -231,7 +232,7 @@ export function CharacterEditorView({
   const handleDeleteWav = async (filename: string) => {
     setWavError(null);
     try {
-      await fetch(`/api/wav-voices/${encodeURIComponent(filename)}`, {
+      await apiFetch(`/api/wav-voices/${encodeURIComponent(filename)}`, {
         method: 'DELETE',
       });
       if (character.voiceWavFile === filename) {

@@ -9,6 +9,7 @@ import type {
   WavVoiceAsset,
   WorldInfo,
 } from '../types/tavern';
+import { apiFetch } from './telegram';
 
 export function applyTavernMacros(
   text: string,
@@ -106,7 +107,7 @@ export async function synthesizeSpeechAudio(params: {
   }
 
   const startedAt = performance.now();
-  const res = await fetch('/api/tts', {
+  const res = await apiFetch('/api/tts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -172,7 +173,7 @@ export async function uploadWavVoiceFile(
     .replace(/[^a-z0-9_-]+/g, '-');
   const filename = `${safeBase || 'voz'}.wav`;
 
-  const res = await fetch('/api/wav-voices/upload', {
+  const res = await apiFetch('/api/wav-voices/upload', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filename, base64 }),
@@ -213,7 +214,7 @@ export async function uploadAvatarImageFile(
     .replace(/[^a-z0-9_-]+/g, '-');
   const filename = `${base || 'avatar'}${ext}`;
 
-  const res = await fetch('/api/avatars/upload', {
+  const res = await apiFetch('/api/avatars/upload', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filename, base64 }),

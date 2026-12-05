@@ -20,12 +20,14 @@ const PORT = process.argv.includes('--port=8000')
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
 const AVATARS_DIR = path.resolve(DATA_DIR, 'avatars');
+const TELEGRAM_DATA_DIR = path.resolve(DATA_DIR, 'telegram');
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
 const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
 
 function ensureDataDirs(): void {
   fs.mkdirSync(VOICES_DIR, { recursive: true });
   fs.mkdirSync(AVATARS_DIR, { recursive: true });
+  fs.mkdirSync(TELEGRAM_DATA_DIR, { recursive: true });
 }
 
 function sanitizeAvatarFilename(raw: string): string {
@@ -1805,7 +1807,7 @@ async function startServer(): Promise<void> {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, x-api-key'
+        'Content-Type, Authorization, x-api-key, X-Telegram-Init-Data'
       );
       res.setHeader('Access-Control-Expose-Headers', '*');
       res.setHeader('Vary', 'Origin');
@@ -1816,12 +1818,157 @@ async function startServer(): Promise<void> {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, x-api-key'
+        'Content-Type, Authorization, x-api-key, X-Telegram-Init-Data'
       );
       res.setHeader('Access-Control-Expose-Headers', '*');
       res.setHeader('Vary', 'Origin');
     }
   };
+
+  interface VerifiedTelegramUser {
+    id: number;
+    first_name?: string;
+    username?: string;
+  }
+
+  const getAllowedTelegramUserIds = (): string[] =>
+    (process.env.TELEGRAM_ALLOWED_USER_IDS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const verifyTelegramInitData = (
+    rawInitData: string
+  ): { ok: true; user: VerifiedTelegramUser } | { ok: false; status: number; error: string } => {
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    if (!botToken) {
+      return { ok: false, status: 400, error: 'TELEGRAM_BOT_TOKEN no configurado.' };
+    }
+    const params = new URLSearchParams(rawInitData);
+    const hash = params.get('hash') || '';
+    if (!hash) {
+      return { ok: false, status: 401, error: 'Falta hash de Telegram initData.' };
+    }
+
+    const pairs: string[] = [];
+    params.forEach((value, key) => {
+      if (key !== 'hash') {
+        pairs.push(`${key}=${value}`);
+      }
+    });
+    pairs.sort();
+    const dataCheckString = pairs.join('\n');
+
+    const secretKey = crypto
+      .createHmac('sha256', 'WebAppData')
+      .update(botToken)
+      .digest();
+    const computedHash = crypto
+      .createHmac('sha256', secretKey)
+      .update(dataCheckString)
+      .digest('hex');
+
+    const a = Buffer.from(computedHash, 'hex');
+    const b = Buffer.from(hash, 'hex');
+    if (a.length !== b.length || a.length === 0 || !crypto.timingSafeEqual(a, b)) {
+      return { ok: false, status: 401, error: 'Firma de Telegram Mini App inválida.' };
+    }
+
+    const rawUser = params.get('user');
+    if (!rawUser) {
+      return { ok: false, status: 401, error: 'Falta el usuario en Telegram initData.' };
+    }
+    try {
+      const user = JSON.parse(rawUser) as VerifiedTelegramUser;
+      if (!user?.id) {
+        return { ok: false, status: 401, error: 'Usuario de Telegram inválido.' };
+      }
+      const allowed = getAllowedTelegramUserIds();
+      if (allowed.length > 0 && !allowed.includes(String(user.id))) {
+        return { ok: false, status: 403, error: 'Tu usuario de Telegram no está autorizado en esta Mini App.' };
+      }
+      return { ok: true, user };
+    } catch {
+      return { ok: false, status: 401, error: 'Datos de usuario de Telegram inválidos.' };
+    }
+  };
+
+  const resolveTelegramContext = (
+    req: Request,
+    res: Response
+  ): { allowed: true; telegramUserId?: number } | { allowed: false } => {
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const allowedIds = getAllowedTelegramUserIds();
+    const rawInitData =
+      typeof req.headers['x-telegram-init-data'] === 'string'
+        ? req.headers['x-telegram-init-data'].trim()
+        : '';
+
+    if (!botToken) {
+      return { allowed: true };
+    }
+
+    if (!rawInitData) {
+      if (allowedIds.length > 0) {
+        res.status(403).json({
+          error: 'Acceso restringido: abre la app desde tu bot autorizado de Telegram.',
+        });
+        return { allowed: false };
+      }
+      return { allowed: true };
+    }
+
+    const verified = verifyTelegramInitData(rawInitData);
+    if (!verified.ok) {
+      res.status(verified.status).json({ error: verified.error });
+      return { allowed: false };
+    }
+    return { allowed: true, telegramUserId: verified.user.id };
+  };
+
+  const getScopedFiles = (telegramUserId?: number) => {
+    if (!telegramUserId) {
+      return { workspaceFile: WORKSPACE_FILE, settingsFile: SETTINGS_FILE };
+    }
+    const workspaceFile = path.join(TELEGRAM_DATA_DIR, `workspace-${telegramUserId}.json`);
+    const settingsFile = path.join(TELEGRAM_DATA_DIR, `settings-${telegramUserId}.json`);
+    const allowedIds = getAllowedTelegramUserIds();
+    if (
+      allowedIds.length === 1 &&
+      allowedIds[0] === String(telegramUserId) &&
+      !fs.existsSync(workspaceFile) &&
+      fs.existsSync(WORKSPACE_FILE)
+    ) {
+      fs.copyFileSync(WORKSPACE_FILE, workspaceFile);
+    }
+    if (
+      allowedIds.length === 1 &&
+      allowedIds[0] === String(telegramUserId) &&
+      !fs.existsSync(settingsFile) &&
+      fs.existsSync(SETTINGS_FILE)
+    ) {
+      fs.copyFileSync(SETTINGS_FILE, settingsFile);
+    }
+    return { workspaceFile, settingsFile };
+  };
+
+  app.use('/api', (req: Request, res: Response, next) => {
+    if (req.path === '/health' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    if (
+      req.path.startsWith('/wav-voices/file/') ||
+      req.path.startsWith('/avatars/file/')
+    ) {
+      next();
+      return;
+    }
+    const ctx = resolveTelegramContext(req, res);
+    if (!ctx.allowed) return;
+    res.locals.telegramUserId = ctx.telegramUserId;
+    next();
+  });
 
   const sendHealth = (req: Request, res: Response): void => {
     applyBridgeCors(req, res);
@@ -1846,14 +1993,17 @@ async function startServer(): Promise<void> {
   app.get('/health', sendHealth);
   app.get('/api/health', sendHealth);
 
-  // Unified Workspace JSON persistence (1 single file on server)
+  // Unified Workspace JSON persistence (1 single file on server, scoped per Telegram user when verified)
   app.get('/api/workspace', (_req: Request, res: Response) => {
     try {
-      if (!fs.existsSync(WORKSPACE_FILE)) {
+      const { workspaceFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      if (!fs.existsSync(workspaceFile)) {
         res.json({ workspace: null });
         return;
       }
-      const raw = fs.readFileSync(WORKSPACE_FILE, 'utf-8');
+      const raw = fs.readFileSync(workspaceFile, 'utf-8');
       res.json({ workspace: JSON.parse(raw) });
     } catch (err) {
       res.status(500).json({
@@ -1865,12 +2015,15 @@ async function startServer(): Promise<void> {
   app.put('/api/workspace', (req: Request, res: Response) => {
     try {
       ensureDataDirs();
+      const { workspaceFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
       const body = req.body;
       if (!body || typeof body !== 'object') {
         res.status(400).json({ error: 'El cuerpo del workspace JSON es inválido.' });
         return;
       }
-      fs.writeFileSync(WORKSPACE_FILE, JSON.stringify(body, null, 2), 'utf-8');
+      fs.writeFileSync(workspaceFile, JSON.stringify(body, null, 2), 'utf-8');
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -1881,8 +2034,11 @@ async function startServer(): Promise<void> {
 
   app.delete('/api/workspace', (_req: Request, res: Response) => {
     try {
-      if (fs.existsSync(WORKSPACE_FILE)) {
-        fs.unlinkSync(WORKSPACE_FILE);
+      const { workspaceFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      if (fs.existsSync(workspaceFile)) {
+        fs.unlinkSync(workspaceFile);
       }
       res.json({ ok: true });
     } catch (err) {
@@ -1894,11 +2050,14 @@ async function startServer(): Promise<void> {
 
   app.get('/api/settings', (_req: Request, res: Response) => {
     try {
-      if (!fs.existsSync(SETTINGS_FILE)) {
+      const { settingsFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      if (!fs.existsSync(settingsFile)) {
         res.json({ settings: null });
         return;
       }
-      const raw = fs.readFileSync(SETTINGS_FILE, 'utf-8');
+      const raw = fs.readFileSync(settingsFile, 'utf-8');
       res.json({ settings: JSON.parse(raw) });
     } catch {
       res.json({ settings: null });
@@ -1908,12 +2067,15 @@ async function startServer(): Promise<void> {
   app.put('/api/settings', (req: Request, res: Response) => {
     try {
       ensureDataDirs();
+      const { settingsFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
       const body = req.body;
       if (!body || typeof body !== 'object') {
         res.status(400).json({ error: 'Configuración inválida.' });
         return;
       }
-      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(body, null, 2), 'utf-8');
+      fs.writeFileSync(settingsFile, JSON.stringify(body, null, 2), 'utf-8');
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({

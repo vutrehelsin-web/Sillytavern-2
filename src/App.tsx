@@ -32,6 +32,7 @@ import {
   synthesizeSpeechAudio,
   type TtsSynthesisResult,
 } from './utils/tavernHelpers';
+import { apiFetch, initTelegramMiniApp } from './utils/telegram';
 
 type ActiveTab = 'chat' | 'characters' | 'worlds' | 'settings';
 
@@ -148,7 +149,7 @@ export default function App() {
 
   const refreshWavVoices = useCallback(async () => {
     try {
-      const res = await fetch('/api/wav-voices');
+      const res = await apiFetch('/api/wav-voices');
       if (!res.ok) return;
       const data = (await res.json()) as { voices?: WavVoiceAsset[] };
       if (Array.isArray(data.voices)) {
@@ -200,11 +201,11 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions));
   }, [sessions]);
 
-  // Sync unified workspace file to server so phone/PC share data/workspace.json
+  // Sync unified workspace file to server so phone/PC/Telegram share workspace.json
   useEffect(() => {
     if (!serverHydrated) return;
     const timer = setTimeout(() => {
-      void fetch('/api/workspace', {
+      void apiFetch('/api/workspace', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(unifiedBundle),
@@ -219,7 +220,7 @@ export default function App() {
   useEffect(() => {
     if (!settingsHydrated) return;
     const timer = setTimeout(() => {
-      void fetch('/api/settings', {
+      void apiFetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ttsConfig, chatConfig }),
@@ -230,6 +231,9 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [ttsConfig, chatConfig, settingsHydrated]);
 
+  // Initialize Telegram Mini App SDK (safe no-op in regular browsers)
+  useEffect(() => initTelegramMiniApp(), []);
+
   // Load config, wav voices, saved settings, and server workspace on mount
   useEffect(() => {
     void refreshWavVoices();
@@ -238,8 +242,8 @@ export default function App() {
     const hasLocalChatConfig = Boolean(localStorage.getItem(STORAGE_KEYS.chatConfig));
 
     Promise.all([
-      fetch('/api/config').then((res) => (res.ok ? res.json() : null)).catch(() => null),
-      fetch('/api/settings').then((res) => (res.ok ? res.json() : null)).catch(() => null),
+      apiFetch('/api/config').then((res) => (res.ok ? res.json() : null)).catch(() => null),
+      apiFetch('/api/settings').then((res) => (res.ok ? res.json() : null)).catch(() => null),
     ])
       .then(
         ([configData, settingsData]: [
@@ -295,7 +299,7 @@ export default function App() {
         setSettingsHydrated(true);
       });
 
-    fetch('/api/workspace')
+    apiFetch('/api/workspace')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { workspace?: unknown } | null) => {
         if (data?.workspace) {
@@ -362,6 +366,15 @@ export default function App() {
   }, []);
 
   const currentMessages = sessions[activeCharacter.id]?.messages ?? [];
+
+  const primeAudioForMobile = () => {
+    if (!ttsConfig.autoPlay) return;
+    const audio = audioElRef.current;
+    if (!audio || !audio.paused || audio.src) return;
+    audio.src =
+      'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+    void audio.play().catch(() => {});
+  };
 
   const playAudioBlob = async (cacheKey: string, blobUrl: string) => {
     const audio = audioElRef.current;
@@ -501,7 +514,7 @@ export default function App() {
     let accumulated = '';
 
     try {
-      const response = await fetch('/api/chat', {
+      const response = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
@@ -638,6 +651,7 @@ export default function App() {
   };
 
   const handleSendMessage = async (text: string) => {
+    primeAudioForMobile();
     const char = activeCharacter;
     const cleanExisting = currentMessages.filter(
       (m) => (m.swipes[m.swipeIndex] ?? '').trim().length > 0
@@ -671,6 +685,7 @@ export default function App() {
   };
 
   const handleContinue = async () => {
+    primeAudioForMobile();
     const char = activeCharacter;
     const cleanExisting = currentMessages.filter(
       (m) => (m.swipes[m.swipeIndex] ?? '').trim().length > 0
@@ -697,6 +712,7 @@ export default function App() {
   };
 
   const handleRegenerateMessage = async (messageId: string) => {
+    primeAudioForMobile();
     const char = activeCharacter;
     const idx = currentMessages.findIndex((m) => m.id === messageId);
     if (idx === -1) return;
@@ -829,7 +845,7 @@ export default function App() {
   const handleResetFromZero = async () => {
     handleStopAudio();
     Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
-    await fetch('/api/workspace', { method: 'DELETE' }).catch(() => {});
+    await apiFetch('/api/workspace', { method: 'DELETE' }).catch(() => {});
     const blank = createBlankWorkspaceState();
     applyBundleState(blank);
     setActiveTab('characters');
@@ -838,7 +854,7 @@ export default function App() {
   const handleRestoreStarterCami = async () => {
     handleStopAudio();
     Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
-    await fetch('/api/workspace', { method: 'DELETE' }).catch(() => {});
+    await apiFetch('/api/workspace', { method: 'DELETE' }).catch(() => {});
     applyBundleState({
       version: 1,
       usuario: DEFAULT_USER_PERSONA,
@@ -868,10 +884,10 @@ export default function App() {
   ];
 
   return (
-    <div className="h-dvh flex flex-col bg-[#0d1117] text-slate-100 overflow-hidden">
+    <div className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-[#0d1117] text-slate-100 overflow-hidden">
       {/* 3-Zone Top Bar */}
-      <header className="shrink-0 h-14 flex items-center justify-between gap-3 md:gap-8 px-3 sm:px-5 border-b border-slate-800/90 bg-[#11161f]">
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      <header className="shrink-0 h-14 flex items-center justify-between gap-2 md:gap-8 px-2.5 sm:px-5 border-b border-slate-800/90 bg-[#11161f]">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
@@ -880,14 +896,15 @@ export default function App() {
           >
             {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
-          <span className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-            SillyTavern Voz
+          <span className="font-display text-sm sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
+            <span className="sm:hidden">ST Voz</span>
+            <span className="hidden sm:inline">SillyTavern Voz</span>
           </span>
         </div>
 
         <nav
           aria-label="Vistas principales"
-          className="flex items-center gap-4 sm:gap-6 overflow-x-auto"
+          className="flex items-center gap-3 sm:gap-6 overflow-x-auto"
         >
           {navItems.map((item) => {
             const active = activeTab === item.id;
@@ -911,14 +928,15 @@ export default function App() {
           })}
         </nav>
 
-        <div className="hidden sm:flex items-center shrink-0">
+        <div className="flex items-center shrink-0">
           <button
             type="button"
             onClick={handleCreateCharacter}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            aria-label="Nuevo Personaje"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Nuevo Personaje</span>
+            <span className="hidden sm:inline">Nuevo Personaje</span>
           </button>
         </div>
       </header>

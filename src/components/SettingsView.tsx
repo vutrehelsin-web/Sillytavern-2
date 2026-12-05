@@ -19,6 +19,7 @@ import type {
 } from '../types/tavern';
 import { ELEVENLABS_PRESET_VOICES, PRESET_VOICES } from '../data/presets';
 import { synthesizeSpeechAudio } from '../utils/tavernHelpers';
+import { apiFetch } from '../utils/telegram';
 
 interface SettingsViewProps {
   ttsConfig: TtsConfig;
@@ -90,7 +91,7 @@ export function SettingsView({
     setLoadingEleven(true);
     setElevenError(null);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/elevenlabs/voices${refresh ? '?refresh=1' : ''}`
       );
       const data = (await res.json()) as {
@@ -125,7 +126,7 @@ export function SettingsView({
     if (ttsConfig.engineMode !== 'chatterbox') return;
     const ep = ttsConfig.endpointUrl.trim();
     const qs = ep ? `?endpointUrl=${encodeURIComponent(ep)}` : '';
-    fetch(`/api/render/voices${qs}`)
+    apiFetch(`/api/render/voices${qs}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { voices?: Array<{ id: string; name: string }> } | null) => {
         if (Array.isArray(data?.voices)) {
@@ -139,7 +140,7 @@ export function SettingsView({
     setDetectingTts(true);
     setTtsDetectMsg(null);
     try {
-      const res = await fetch('/api/tts/detect');
+      const res = await apiFetch('/api/tts/detect');
       const data = (await res.json()) as {
         configured?: string;
         found?: Array<{ url: string; status: number }>;
@@ -173,7 +174,7 @@ export function SettingsView({
     setDetectingModels(true);
     setModelDetectError(null);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/chat/models?baseUrl=${encodeURIComponent(base)}`
       );
       const data = (await res.json()) as {
@@ -224,7 +225,7 @@ export function SettingsView({
         chatConfig.provider === 'custom'
           ? chatConfig.customModel.trim() || 'qwen2.5'
           : chatConfig.geminiModel;
-      const res = await fetch('/api/chat', {
+      const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
