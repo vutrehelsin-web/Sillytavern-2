@@ -504,6 +504,18 @@ function isElevenLabsVoiceId(raw: string): boolean {
   );
 }
 
+const CUSTOM_ELEVENLABS_VOICES: ElevenLabsVoiceItem[] = [
+  {
+    voice_id: 'IJwM6jaXXaJ834MtUle6',
+    name: 'Cami',
+    category: 'cloned',
+  },
+];
+
+const CUSTOM_ELEVENLABS_ALIASES: Record<string, string> = {
+  cami: 'IJwM6jaXXaJ834MtUle6',
+};
+
 const renderClonedVoiceCache = new Map<string, string>();
 
 async function synthesizeElevenLabsSpeech(params: {
@@ -521,12 +533,15 @@ async function synthesizeElevenLabsSpeech(params: {
 
   const requested = params.voice.trim();
   const requestedLower = requested.toLowerCase();
+  const aliasVoiceId = CUSTOM_ELEVENLABS_ALIASES[requestedLower] || '';
   const looksLikeVoiceId = isElevenLabsVoiceId(requested);
 
-  let matched: ElevenLabsVoiceItem | undefined;
-  let resolvedVoiceId = looksLikeVoiceId
-    ? requested
-    : process.env.ELEVENLABS_VOICE_ID?.trim() || '';
+  let matched: ElevenLabsVoiceItem | undefined = CUSTOM_ELEVENLABS_VOICES.find(
+    (v) => v.voice_id === (aliasVoiceId || requested)
+  );
+  let resolvedVoiceId =
+    aliasVoiceId ||
+    (looksLikeVoiceId ? requested : process.env.ELEVENLABS_VOICE_ID?.trim() || '');
 
   if (!resolvedVoiceId) {
     let voices: ElevenLabsVoiceItem[] = [];
@@ -2124,17 +2139,22 @@ async function startServer(): Promise<void> {
   app.get('/api/elevenlabs/voices', async (req: Request, res: Response) => {
     const apiKey = getElevenLabsApiKey();
     if (!apiKey) {
-      res.json({ configured: false, voices: [] });
+      res.json({ configured: false, voices: CUSTOM_ELEVENLABS_VOICES });
       return;
     }
+    const mergeCustomVoices = (remote: ElevenLabsVoiceItem[]) => {
+      const seen = new Set(remote.map((v) => v.voice_id));
+      const extras = CUSTOM_ELEVENLABS_VOICES.filter((v) => !seen.has(v.voice_id));
+      return [...extras, ...remote];
+    };
     try {
       const force = req.query.refresh === '1';
       const voices = await fetchElevenLabsVoices(apiKey, force);
-      res.json({ configured: true, voices });
+      res.json({ configured: true, voices: mergeCustomVoices(voices) });
     } catch (err) {
       res.status(502).json({
         configured: true,
-        voices: [],
+        voices: CUSTOM_ELEVENLABS_VOICES,
         error: err instanceof Error ? err.message : String(err),
       });
     }

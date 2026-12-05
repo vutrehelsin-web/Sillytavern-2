@@ -7,6 +7,10 @@ import type {
   WorldInfo,
 } from '../types/tavern';
 
+export const ELEVENLABS_PRESET_VOICES = [
+  { voice_id: 'IJwM6jaXXaJ834MtUle6', name: 'Cami', category: 'cloned' },
+];
+
 export const PRESET_VOICES = [
   { id: 'camila-ar', label: 'camila-ar — Camila (Argentina)' },
   { id: 'valentina-ar', label: 'valentina-ar — Valentina (Buenos Aires)' },
@@ -72,7 +76,7 @@ export const PRESET_CHARACTERS: CharacterCard[] = [
       'Responde siempre en español argentino natural (voseo), mantén coherencia con el Mundo de Cami y dirígete al usuario como {{user}}.',
     worldId: 'mundo-de-cami',
     voiceWavFile: '',
-    voiceId: 'camila-ar',
+    voiceId: 'IJwM6jaXXaJ834MtUle6',
     voiceSpeed: 1.0,
     voiceExaggeration: 0.5,
     voiceCfgWeight: 0.5,

@@ -16,7 +16,7 @@ import type {
   WavVoiceAsset,
   WorldInfo,
 } from '../types/tavern';
-import { PRESET_VOICES } from '../data/presets';
+import { ELEVENLABS_PRESET_VOICES, PRESET_VOICES } from '../data/presets';
 import { Avatar } from './Avatar';
 import {
   exportCharacterCardV2,
@@ -70,7 +70,7 @@ export function CharacterEditorView({
   const [elevenConfigured, setElevenConfigured] = useState(false);
   const [elevenVoices, setElevenVoices] = useState<
     Array<{ voice_id: string; name: string; category: string }>
-  >([]);
+  >(ELEVENLABS_PRESET_VOICES);
   const [cloningToEleven, setCloningToEleven] = useState(false);
   const [elevenCloneMsg, setElevenCloneMsg] = useState<string | null>(null);
   const [renderVoices, setRenderVoices] = useState<
@@ -89,7 +89,9 @@ export function CharacterEditorView({
       };
       setElevenConfigured(Boolean(data.configured));
       if (Array.isArray(data.voices)) {
-        setElevenVoices(data.voices);
+        const seen = new Set(data.voices.map((v) => v.voice_id));
+        const presets = ELEVENLABS_PRESET_VOICES.filter((v) => !seen.has(v.voice_id));
+        setElevenVoices([...presets, ...data.voices]);
       }
     } catch {
       // Ignore transient error

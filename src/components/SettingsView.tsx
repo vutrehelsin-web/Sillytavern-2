@@ -17,7 +17,7 @@ import type {
   ServerConfigInfo,
   TtsConfig,
 } from '../types/tavern';
-import { PRESET_VOICES } from '../data/presets';
+import { ELEVENLABS_PRESET_VOICES, PRESET_VOICES } from '../data/presets';
 import { synthesizeSpeechAudio } from '../utils/tavernHelpers';
 
 interface SettingsViewProps {
@@ -79,7 +79,7 @@ export function SettingsView({
 
   const [elevenVoices, setElevenVoices] = useState<
     Array<{ voice_id: string; name: string; category: string }>
-  >([]);
+  >(ELEVENLABS_PRESET_VOICES);
   const [loadingEleven, setLoadingEleven] = useState(false);
   const [elevenError, setElevenError] = useState<string | null>(null);
   const [renderVoices, setRenderVoices] = useState<
@@ -98,8 +98,12 @@ export function SettingsView({
         voices?: Array<{ voice_id: string; name: string; category: string }>;
         error?: string;
       };
+      if (Array.isArray(data.voices)) {
+        const seen = new Set(data.voices.map((v) => v.voice_id));
+        const presets = ELEVENLABS_PRESET_VOICES.filter((v) => !seen.has(v.voice_id));
+        setElevenVoices([...presets, ...data.voices]);
+      }
       if (data.error) throw new Error(data.error);
-      setElevenVoices(Array.isArray(data.voices) ? data.voices : []);
     } catch (err) {
       setElevenError(
         err instanceof Error
