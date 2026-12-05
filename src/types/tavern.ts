@@ -78,6 +78,7 @@ export interface ChatModelConfig {
   temperature: number;
   maxTokens: number;
   globalSystemPrompt: string;
+  postHistoryNote?: string;
 }
 
 export interface WavVoiceAsset {

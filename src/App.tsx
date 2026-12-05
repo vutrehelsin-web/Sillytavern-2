@@ -13,6 +13,8 @@ import type {
   WorldInfo,
 } from './types/tavern';
 import {
+  CAMI_POST_HISTORY_NOTE,
+  CAMI_ROLEPLAY_SYSTEM_PROMPT,
   createBlankWorkspaceState,
   DEFAULT_CHAT_CONFIG,
   DEFAULT_TTS_CONFIG,
@@ -508,7 +510,7 @@ export default function App() {
 
     const modelName =
       chatConfig.provider === 'custom'
-        ? chatConfig.customModel.trim() || 'qwen2.5'
+        ? chatConfig.customModel.trim() || 'qwen-uncensored'
         : chatConfig.geminiModel;
 
     let accumulated = '';
@@ -525,6 +527,7 @@ export default function App() {
           temperature: chatConfig.temperature,
           maxTokens: chatConfig.maxTokens,
           globalSystemPrompt: chatConfig.globalSystemPrompt,
+          postHistoryNote: chatConfig.postHistoryNote ?? CAMI_POST_HISTORY_NOTE,
           continueMode: Boolean(continueMode),
           character: {
             name: char.name,
@@ -855,6 +858,13 @@ export default function App() {
     handleStopAudio();
     Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
     await apiFetch('/api/workspace', { method: 'DELETE' }).catch(() => {});
+    setChatConfig((prev) => ({
+      ...prev,
+      temperature: 0.85,
+      maxTokens: 900,
+      globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
+      postHistoryNote: CAMI_POST_HISTORY_NOTE,
+    }));
     applyBundleState({
       version: 1,
       usuario: DEFAULT_USER_PERSONA,

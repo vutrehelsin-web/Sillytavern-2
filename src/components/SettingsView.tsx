@@ -17,7 +17,12 @@ import type {
   ServerConfigInfo,
   TtsConfig,
 } from '../types/tavern';
-import { ELEVENLABS_PRESET_VOICES, PRESET_VOICES } from '../data/presets';
+import {
+  CAMI_POST_HISTORY_NOTE,
+  CAMI_ROLEPLAY_SYSTEM_PROMPT,
+  ELEVENLABS_PRESET_VOICES,
+  PRESET_VOICES,
+} from '../data/presets';
 import { synthesizeSpeechAudio } from '../utils/tavernHelpers';
 import { apiFetch } from '../utils/telegram';
 
@@ -193,7 +198,9 @@ export function SettingsView({
         );
       } else if (!chatConfig.customModel.trim()) {
         const preferred =
-          list.find((m) => /qwen|abliterated|albitrared/i.test(m)) || list[0];
+          list.find((m) => /qwen-uncensored/i.test(m)) ||
+          list.find((m) => /qwen|abliterated|albitrared/i.test(m)) ||
+          list[0];
         onChangeChatConfig({ customModel: preferred });
       }
     } catch (err) {
@@ -223,7 +230,7 @@ export function SettingsView({
     try {
       const modelName =
         chatConfig.provider === 'custom'
-          ? chatConfig.customModel.trim() || 'qwen2.5'
+          ? chatConfig.customModel.trim() || 'qwen-uncensored'
           : chatConfig.geminiModel;
       const res = await apiFetch('/api/chat', {
         method: 'POST',
@@ -898,7 +905,7 @@ export function SettingsView({
                     onChange={(e) =>
                       onChangeChatConfig({ customModel: e.target.value })
                     }
-                    placeholder={serverInfo?.defaultCustomModel || 'qwen2.5:latest'}
+                    placeholder={serverInfo?.defaultCustomModel || 'qwen-uncensored'}
                     className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>
@@ -982,18 +989,49 @@ export function SettingsView({
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Regla general del rol (System Prompt)
-            </label>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-medium text-slate-300">
+                Regla general del rol (System Prompt)
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeChatConfig({
+                    temperature: 0.85,
+                    maxTokens: 900,
+                    globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
+                    postHistoryNote: CAMI_POST_HISTORY_NOTE,
+                  })
+                }
+                className="px-2.5 py-1 text-xs font-medium rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+              >
+                Aplicar System Prompt + Nota de Cami
+              </button>
+            </div>
             <textarea
               value={chatConfig.globalSystemPrompt}
               onChange={(e) =>
                 onChangeChatConfig({ globalSystemPrompt: e.target.value })
               }
-              rows={3}
+              rows={6}
               className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
             />
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Nota final post-historial ([System Note] antes de responder)
+              </label>
+              <textarea
+                value={chatConfig.postHistoryNote ?? ''}
+                onChange={(e) =>
+                  onChangeChatConfig({ postHistoryNote: e.target.value })
+                }
+                rows={3}
+                placeholder={CAMI_POST_HISTORY_NOTE}
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
           </div>
 
           <div className="pt-3 border-t border-slate-800 flex flex-wrap gap-6 text-xs text-slate-300 font-mono-tabular">

@@ -1370,6 +1370,7 @@ interface ChatRequestBody {
   temperature?: number;
   maxTokens?: number;
   globalSystemPrompt?: string;
+  postHistoryNote?: string;
   continueMode?: boolean;
   character?: IncomingCharacter;
   userPersona?: { name?: string; description?: string };
@@ -1377,6 +1378,14 @@ interface ChatRequestBody {
   worldDescription?: string;
   worldInfo?: IncomingLoreEntry[];
   messages?: IncomingMessage[];
+}
+
+function buildPostHistoryNote(body: ChatRequestBody): string {
+  const raw = body.postHistoryNote?.trim();
+  if (!raw) return '';
+  const charName = (body.character?.name || 'Personaje').trim();
+  const userName = (body.userPersona?.name || 'admin').trim();
+  return applyMacros(raw, charName, userName);
 }
 
 function buildSystemInstruction(body: ChatRequestBody): string {
@@ -1474,7 +1483,9 @@ async function handleGeminiChat(
   model: string,
   systemInstruction: string,
   messages: IncomingMessage[],
-  continueMode: boolean
+  continueMode: boolean,
+  postHistoryNote = '',
+  temperature = 0.85
 ): Promise<void> {
   const ai = getGeminiClient();
   if (!ai) {
@@ -1499,13 +1510,20 @@ async function handleGeminiChat(
   }));
 
   if (continueMode || contents.length === 0) {
+    const continueCue =
+      '(Continúa la escena de manera natural en personaje sin repetir líneas anteriores.)';
     contents.push({
       role: 'user',
       parts: [
         {
-          text: '(Continúa la escena de manera natural en personaje sin repetir líneas anteriores.)',
+          text: postHistoryNote ? `${postHistoryNote}\n\n${continueCue}` : continueCue,
         },
       ],
+    });
+  } else if (postHistoryNote) {
+    contents.push({
+      role: 'user',
+      parts: [{ text: postHistoryNote }],
     });
   }
 
@@ -1522,6 +1540,7 @@ async function handleGeminiChat(
         contents,
         config: {
           systemInstruction,
+          temperature: Math.min(2, Math.max(0, temperature)),
         },
       });
 
@@ -1561,7 +1580,8 @@ async function handleCustomChat(
   body: ChatRequestBody,
   systemInstruction: string,
   messages: IncomingMessage[],
-  continueMode: boolean
+  continueMode: boolean,
+  postHistoryNote = ''
 ): Promise<void> {
   const rawBase =
     body.customBaseUrl?.trim() || process.env.CUSTOM_CHAT_BASE_URL?.trim() || '';
@@ -1595,7 +1615,7 @@ async function handleCustomChat(
       : `${normalized}/v1/chat/completions`;
 
   const modelName =
-    body.model?.trim() || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen2.5';
+    body.model?.trim() || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored';
   const apiKey = process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
 
   const openAiMessages: Array<{
@@ -1608,6 +1628,13 @@ async function handleCustomChat(
       content: m.content,
     })),
   ];
+
+  if (postHistoryNote) {
+    openAiMessages.push({
+      role: 'system',
+      content: postHistoryNote,
+    });
+  }
 
   if (continueMode) {
     openAiMessages.push({
@@ -1630,7 +1657,7 @@ async function handleCustomChat(
   const maxTokens =
     typeof body.maxTokens === 'number'
       ? Math.min(4096, Math.max(64, body.maxTokens))
-      : 700;
+      : 900;
 
   const requestBody = isNativeOllamaChat
     ? {
@@ -1639,14 +1666,17 @@ async function handleCustomChat(
         stream: true,
         options: {
           temperature,
-          num_predict: maxTokens,
+          top_p: 0.9,
           repeat_penalty: 1.12,
+          num_ctx: 8192,
+          num_predict: maxTokens,
         },
       }
     : {
         model: modelName,
         messages: openAiMessages,
         temperature,
+        top_p: 0.9,
         max_tokens: maxTokens,
         stream: true,
       };
@@ -2559,18 +2589,28 @@ async function startServer(): Promise<void> {
       : [];
 
     const systemInstruction = buildSystemInstruction(body);
+    const postHistoryNote = buildPostHistoryNote(body);
     const provider = body.provider === 'custom' ? 'custom' : 'gemini';
     const continueMode = Boolean(body.continueMode);
 
     if (provider === 'custom') {
-      await handleCustomChat(res, body, systemInstruction, messages, continueMode);
+      await handleCustomChat(
+        res,
+        body,
+        systemInstruction,
+        messages,
+        continueMode,
+        postHistoryNote
+      );
     } else {
       await handleGeminiChat(
         res,
         body.model || 'gemini-4-hydrogen',
         systemInstruction,
         messages,
-        continueMode
+        continueMode,
+        postHistoryNote,
+        typeof body.temperature === 'number' ? body.temperature : 0.85
       );
     }
   });
