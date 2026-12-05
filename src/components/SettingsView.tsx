@@ -82,6 +82,9 @@ export function SettingsView({
   >([]);
   const [loadingEleven, setLoadingEleven] = useState(false);
   const [elevenError, setElevenError] = useState<string | null>(null);
+  const [renderVoices, setRenderVoices] = useState<
+    Array<{ id: string; name: string }>
+  >([]);
 
   const handleLoadElevenLabsVoices = async (refresh = false) => {
     setLoadingEleven(true);
@@ -113,6 +116,20 @@ export function SettingsView({
       void handleLoadElevenLabsVoices(false);
     }
   }, [serverInfo?.hasElevenLabsKey, ttsConfig.engineMode]);
+
+  useEffect(() => {
+    if (ttsConfig.engineMode !== 'chatterbox') return;
+    const ep = ttsConfig.endpointUrl.trim();
+    const qs = ep ? `?endpointUrl=${encodeURIComponent(ep)}` : '';
+    fetch(`/api/render/voices${qs}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { voices?: Array<{ id: string; name: string }> } | null) => {
+        if (Array.isArray(data?.voices)) {
+          setRenderVoices(data.voices.filter((v) => Boolean(v.id)));
+        }
+      })
+      .catch(() => {});
+  }, [ttsConfig.engineMode, ttsConfig.endpointUrl]);
 
   const handleDetectChatterbox = async () => {
     setDetectingTts(true);
@@ -662,6 +679,15 @@ export function SettingsView({
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
               >
+                {renderVoices.length > 0 && (
+                  <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
+                    {renderVoices.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} (Render)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
                 {elevenVoices.length > 0 && (
                   <optgroup label="Tus voces de ElevenLabs">
                     {elevenVoices.map((v) => (

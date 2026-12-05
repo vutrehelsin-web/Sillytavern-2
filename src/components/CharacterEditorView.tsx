@@ -73,6 +73,9 @@ export function CharacterEditorView({
   >([]);
   const [cloningToEleven, setCloningToEleven] = useState(false);
   const [elevenCloneMsg, setElevenCloneMsg] = useState<string | null>(null);
+  const [renderVoices, setRenderVoices] = useState<
+    Array<{ id: string; name: string; cloningEngine: string }>
+  >([]);
 
   const loadElevenVoices = async (refresh = false) => {
     try {
@@ -93,8 +96,24 @@ export function CharacterEditorView({
     }
   };
 
+  const loadRenderVoices = async () => {
+    try {
+      const res = await fetch('/api/render/voices');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        voices?: Array<{ id: string; name: string; cloningEngine: string }>;
+      };
+      if (Array.isArray(data.voices)) {
+        setRenderVoices(data.voices.filter((v) => Boolean(v.id)));
+      }
+    } catch {
+      // Ignore transient error
+    }
+  };
+
   useEffect(() => {
     void loadElevenVoices(false);
+    void loadRenderVoices();
   }, []);
 
   const handleCloneWavToElevenLabs = async () => {
@@ -791,6 +810,15 @@ export function CharacterEditorView({
                   }
                   className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
                 >
+                  {renderVoices.length > 0 && (
+                    <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
+                      {renderVoices.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} (Render)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {elevenVoices.length > 0 && (
                     <optgroup label="ElevenLabs (Clonadas y biblioteca)">
                       {elevenVoices.map((v) => (

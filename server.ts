@@ -497,8 +497,9 @@ const GEMINI_PRESET_IDS = new Set([
 
 function isElevenLabsVoiceId(raw: string): boolean {
   const trimmed = raw.trim();
+  if (/^(clone|sample|clip)-/i.test(trimmed)) return false;
   return (
-    /^[A-Za-z0-9_-]{15,48}$/.test(trimmed) &&
+    /^[A-Za-z0-9]{15,36}$/.test(trimmed) &&
     !GEMINI_PRESET_IDS.has(trimmed.toLowerCase())
   );
 }
@@ -890,6 +891,7 @@ async function synthesizeChatterboxSpeech(params: {
           }
           const json = (await resp.json().catch(() => ({}))) as {
             error?: string;
+            code?: string;
             clip?: { audioUrl?: string };
             audioUrl?: string;
             audioBase64?: string;
@@ -927,11 +929,17 @@ async function synthesizeChatterboxSpeech(params: {
           throw new Error(json.error || 'Render no devolvió audio.');
         };
 
-        const explicitElevenVoiceId = isElevenLabsVoiceId(params.voice)
-          ? params.voice.trim()
-          : !wavBuffer
-            ? process.env.ELEVENLABS_VOICE_ID?.trim() || ''
-            : '';
+        const isKnownRenderVoice = voicesList.some(
+          (v) =>
+            v.id?.toLowerCase() === targetLower ||
+            v.name?.toLowerCase() === targetLower
+        );
+        const explicitElevenVoiceId =
+          !isKnownRenderVoice && isElevenLabsVoiceId(params.voice)
+            ? params.voice.trim()
+            : !wavBuffer && !isKnownRenderVoice && !params.voice.toLowerCase().startsWith('clone-')
+              ? process.env.ELEVENLABS_VOICE_ID?.trim() || ''
+              : '';
 
         // 1. Render ElevenLabs route (when an ElevenLabs voice_id is assigned and Render has ElevenLabs active)
         if (healthData.elevenlabsConfigured && explicitElevenVoiceId) {
@@ -1041,14 +1049,32 @@ async function synthesizeChatterboxSpeech(params: {
               body: JSON.stringify({
                 voiceId: renderChatterboxVoiceId,
                 text: params.text,
-                chatterboxSettings: { exaggeration, cfgWeight, language: 'es' },
+                chatterboxSettings: {
+                  exaggeration,
+                  cfgWeight,
+                  temperature: 0.7,
+                  language: 'es',
+                },
               }),
               signal: AbortSignal.timeout(120000),
             });
-            return await parseVozSurClip(
-              cbRes,
-              `render-chatterbox:${wavName || renderChatterboxVoiceId}`
-            );
+            try {
+              return await parseVozSurClip(
+                cbRes,
+                `render-chatterbox-${healthData.chatterboxBackend || 'replicate'}:${wavName || renderChatterboxVoiceId}`
+              );
+            } catch (cbErr) {
+              const detail = cbErr instanceof Error ? cbErr.message : String(cbErr);
+              if (
+                healthData.chatterboxBackend === 'self_hosted' &&
+                /fetch failed/i.test(detail)
+              ) {
+                throw new Error(
+                  `Render está usando chatterboxBackend="self_hosted" con CHATTERBOX_API_URL inalcanzable ("${detail}"). Borra CHATTERBOX_API_URL en Render para que active el módulo de Replicate.`
+                );
+              }
+              throw cbErr;
+            }
           }
         }
 
@@ -2108,6 +2134,69 @@ async function startServer(): Promise<void> {
     } catch (err) {
       res.status(502).json({
         configured: true,
+        voices: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.get('/api/render/voices', async (req: Request, res: Response) => {
+    const rawTarget =
+      (typeof req.query.endpointUrl === 'string' && req.query.endpointUrl.trim()) ||
+      getConfiguredChatterboxUrl();
+    if (!rawTarget) {
+      res.json({ configured: false, voices: [], chatterboxBackend: 'unconfigured' });
+      return;
+    }
+    try {
+      const validated = await validateExternalUrl(
+        normalizeHttpUrl(rawTarget),
+        getConfiguredChatterboxUrl()
+      );
+      const serverRoot = validated
+        .toString()
+        .replace(/\/+$/, '')
+        .replace(/\/(v1\/audio\/speech|api\/tts|tts|synthesize)$/i, '');
+      const [healthRes, voicesRes] = await Promise.all([
+        fetch(`${serverRoot}/api/health`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
+        fetch(`${serverRoot}/api/voices`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
+      ]);
+      const health = healthRes?.ok
+        ? ((await healthRes.json().catch(() => null)) as {
+            chatterboxConfigured?: boolean;
+            chatterboxBackend?: string;
+            elevenlabsConfigured?: boolean;
+          } | null)
+        : null;
+      const voicesData = voicesRes?.ok
+        ? ((await voicesRes.json().catch(() => null)) as {
+            voices?: Array<{
+              id?: string;
+              name?: string;
+              category?: string;
+              cloningEngine?: string;
+              sampleAudioUrl?: string;
+            }>;
+          } | null)
+        : null;
+      const allVoices = Array.isArray(voicesData?.voices) ? voicesData.voices : [];
+      const clonedVoices = allVoices.filter(
+        (v) => Boolean(v.sampleAudioUrl) || v.cloningEngine === 'chatterbox'
+      );
+      res.json({
+        configured: Boolean(health?.chatterboxConfigured),
+        chatterboxBackend: health?.chatterboxBackend || 'unknown',
+        elevenlabsConfigured: Boolean(health?.elevenlabsConfigured),
+        voices: clonedVoices.map((v) => ({
+          id: v.id || '',
+          name: v.name || v.id || '',
+          category: v.category || 'cloned',
+          cloningEngine: v.cloningEngine || 'chatterbox',
+        })),
+      });
+    } catch (err) {
+      res.json({
+        configured: false,
         voices: [],
         error: err instanceof Error ? err.message : String(err),
       });
