@@ -126,18 +126,24 @@ if command -v pm2 >/dev/null 2>&1; then
   echo "--- PM2 ---"
   pm2 list 2>/dev/null || true
   if [[ -n "$ACTIVE_PID" ]]; then
+    PARENT_PID="$(ps -p "$ACTIVE_PID" -o ppid= 2>/dev/null | tr -d ' ' || true)"
     PM2_MATCH="$(node -e '
       const { execSync } = require("child_process");
       const targetPid = Number(process.argv[1]);
+      const parentPid = Number(process.argv[2] || 0);
+      const activeCwd = process.argv[3] || "";
       try {
         const list = JSON.parse(execSync("pm2 jlist", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
-        const hit = list.find((p) => Number(p.pid) === targetPid);
+        const hit =
+          list.find((p) => Number(p.pid) === targetPid) ||
+          (parentPid ? list.find((p) => Number(p.pid) === parentPid) : null) ||
+          (activeCwd ? list.find((p) => p.pm2_env && p.pm2_env.pm_cwd === activeCwd) : null);
         if (hit) {
           const cwd = hit.pm2_env && hit.pm2_env.pm_cwd ? hit.pm2_env.pm_cwd : "";
           console.log((hit.name || hit.pm_id) + "|" + cwd);
         }
       } catch {}
-    ' "$ACTIVE_PID" 2>/dev/null || true)"
+    ' "$ACTIVE_PID" "${PARENT_PID:-0}" "${ACTIVE_CWD:-}" 2>/dev/null || true)"
     if [[ -n "$PM2_MATCH" ]]; then
       MANAGER="pm2"
       MANAGER_REF="${PM2_MATCH%%|*}"
