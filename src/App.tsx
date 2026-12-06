@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, Plus, Search, Settings, X } from 'lucide-react';
 import type {
+  AutodetectChatResponse,
   CharacterCard,
   ChatMessage,
   ChatModelConfig,
@@ -39,6 +40,7 @@ import {
   type TtsSynthesisResult,
 } from './utils/tavernHelpers';
 import {
+  createDefaultModelParams,
   createDefaultStudioConfig,
   migrateStudioConfig,
   resolveStopSequenceForRuntime,
@@ -160,6 +162,7 @@ export default function App() {
   const [configMenuTab, setConfigMenuTab] = useState<ConfigTabId>('models');
   const [avatarVisorOpen, setAvatarVisorOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [autodetectingModel, setAutodetectingModel] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [serverHydrated, setServerHydrated] = useState(false);
   const [settingsHydrated, setSettingsHydrated] = useState(false);
@@ -1295,6 +1298,58 @@ export default function App() {
     [activeCharacter.id, characters]
   );
 
+  const handleAutodetectCompletador = useCallback(
+    async (overrideBaseUrl?: string): Promise<AutodetectChatResponse> => {
+      setAutodetectingModel(true);
+      try {
+        const targetBase = normalizeChatBaseUrl(
+          overrideBaseUrl?.trim() || chatConfig.customBaseUrl
+        );
+        const res = await apiFetch('/api/chat/autodetect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            baseUrl: targetBase,
+            customModel: chatConfig.customModel,
+            openrouterPreset: chatConfig.openrouterPreset,
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as AutodetectChatResponse | null;
+        if (!data) {
+          throw new Error(`Error al autodetectar completador (${res.status}).`);
+        }
+        if (!res.ok && !data.summary) {
+          throw new Error(`No se pudo autodetectar completador (${res.status}).`);
+        }
+
+        if (data.recommended) {
+          const rec = data.recommended;
+          setChatConfig((prev) => ({
+            ...prev,
+            provider: 'custom',
+            customBaseUrl: normalizeChatBaseUrl(rec.baseUrl),
+            customModel: rec.model,
+          }));
+          setChatError(null);
+          if (!isOpenRouterEndpoint(rec.baseUrl)) {
+            setStudioConfig((prev) => ({
+              ...prev,
+              active_model: rec.model,
+              models: {
+                ...prev.models,
+                [rec.model]: prev.models[rec.model] ?? createDefaultModelParams(),
+              },
+            }));
+          }
+        }
+        return data;
+      } finally {
+        setAutodetectingModel(false);
+      }
+    },
+    [chatConfig.customBaseUrl, chatConfig.customModel, chatConfig.openrouterPreset]
+  );
+
   const filteredCharacters = useMemo(() => {
     const q = charSearch.trim().toLowerCase();
     if (!q) return characters;
@@ -1514,6 +1569,8 @@ export default function App() {
               isGenerating={isGenerating}
               chatError={chatError}
               onClearChatError={() => setChatError(null)}
+              autodetectingModel={autodetectingModel}
+              onAutodetectModel={() => handleAutodetectCompletador()}
               onSendMessage={(text) => void handleSendMessage(text)}
               onContinue={() => void handleContinue()}
               onStopGeneration={() => abortControllerRef.current?.abort()}
@@ -1632,6 +1689,8 @@ export default function App() {
               onImportUnifiedJson={handleImportJsonBundleOrCard}
               onResetFromZero={handleResetFromZero}
               onRestoreStarterCami={handleRestoreStarterCami}
+              autodetectingModel={autodetectingModel}
+              onAutodetectModel={handleAutodetectCompletador}
             />
           )}
         </main>
@@ -1644,6 +1703,8 @@ export default function App() {
         savedConfig={studioConfig}
         onSaveConfig={handleSaveStudioConfig}
         ollamaBaseUrl={chatConfig.customBaseUrl}
+        autodetectingModel={autodetectingModel}
+        onAutodetectModel={handleAutodetectCompletador}
         characters={characters}
         activeCharacter={activeCharacter}
         worlds={worlds}

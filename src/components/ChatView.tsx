@@ -3,6 +3,7 @@ import {
   Check,
   Edit3,
   Globe,
+  Loader2,
   Maximize2,
   Menu,
   Mic,
@@ -24,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AutodetectChatResponse,
   CharacterCard,
   ChatMessage,
   ChatModelConfig,
@@ -62,6 +64,8 @@ interface ChatViewProps {
   isGenerating: boolean;
   chatError?: string | null;
   onClearChatError?: () => void;
+  autodetectingModel?: boolean;
+  onAutodetectModel?: () => Promise<AutodetectChatResponse>;
   onSendMessage: (text: string) => void;
   onContinue: () => void;
   onStopGeneration: () => void;
@@ -121,6 +125,8 @@ export function ChatView({
   isGenerating,
   chatError,
   onClearChatError,
+  autodetectingModel = false,
+  onAutodetectModel,
   onSendMessage,
   onContinue,
   onStopGeneration,
@@ -151,6 +157,7 @@ export function ChatView({
   const [liveSeconds, setLiveSeconds] = useState(0);
   const [isListening, setIsListening] = useState(false);
   const [micHint, setMicHint] = useState<string | null>(null);
+  const [autodetectBanner, setAutodetectBanner] = useState<string | null>(null);
   const [editingLast, setEditingLast] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const [internalPortraitVisorOpen, setInternalPortraitVisorOpen] = useState(false);
@@ -695,23 +702,56 @@ export function ChatView({
           </div>
 
           {/* Non-blocking voice/chat hint above input if active */}
-          {(micHint || chatError || audioState.error) && (
-            <div className="mb-1.5 px-3 py-1 rounded-lg bg-[#0a0a0c]/85 border border-amber-500/40 text-xs text-amber-300 flex items-center justify-between gap-2">
+          {(micHint || chatError || audioState.error || autodetectBanner) && (
+            <div className="mb-1.5 px-3 py-1.5 rounded-lg bg-[#0a0a0c]/90 border border-amber-500/40 text-xs text-amber-300 flex items-center justify-between gap-2">
               <span className="truncate">
-                {micHint || chatError || audioState.error}
+                {autodetectBanner || micHint || chatError || audioState.error}
               </span>
-              {(chatError || audioState.error) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearChatError?.();
-                    onClearAudioError();
-                  }}
-                  className="text-[#f2f2f2]/70 hover:text-white shrink-0 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {chatError && onAutodetectModel && (
+                  <button
+                    type="button"
+                    disabled={autodetectingModel}
+                    onClick={() => {
+                      setAutodetectBanner(null);
+                      void onAutodetectModel()
+                        .then((res) => {
+                          setAutodetectBanner(res.summary);
+                        })
+                        .catch((err) => {
+                          setAutodetectBanner(
+                            err instanceof Error
+                              ? err.message
+                              : 'No se pudo autodetectar.'
+                          );
+                        });
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  >
+                    {autodetectingModel ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    <span>
+                      {autodetectingModel ? 'Probando...' : 'Autodetectar'}
+                    </span>
+                  </button>
+                )}
+                {(chatError || audioState.error || autodetectBanner) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutodetectBanner(null);
+                      onClearChatError?.();
+                      onClearAudioError();
+                    }}
+                    className="text-[#f2f2f2]/70 hover:text-white shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -1046,6 +1086,39 @@ export function ChatView({
                     <User className="w-4 h-4 text-amber-400" />
                     <span>Tu perfil ({userPersona.name})</span>
                   </button>
+                  {onAutodetectModel && (
+                    <button
+                      type="button"
+                      disabled={autodetectingModel}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setAutodetectBanner(null);
+                        void onAutodetectModel()
+                          .then((res) => {
+                            setAutodetectBanner(res.summary);
+                          })
+                          .catch((err) => {
+                            setAutodetectBanner(
+                              err instanceof Error
+                                ? err.message
+                                : 'No se pudo autodetectar.'
+                            );
+                          });
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
+                    >
+                      {autodetectingModel ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-4 h-4 text-amber-400" />
+                      )}
+                      <span>
+                        {autodetectingModel
+                          ? 'Autodetectando completador...'
+                          : 'Autodetectar completador'}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

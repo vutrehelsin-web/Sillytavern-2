@@ -3793,6 +3793,495 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.post('/api/chat/autodetect', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      baseUrl?: string;
+      customModel?: string;
+      openrouterPreset?: string;
+    };
+
+    const rawBaseInput =
+      body.baseUrl?.trim() ||
+      process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
+      'http://127.0.0.1:11434';
+    const rawBase = normalizeChatBaseUrl(rawBaseInput);
+
+    let primaryUrl: URL;
+    try {
+      primaryUrl = await validateExternalUrl(
+        rawBase,
+        process.env.CUSTOM_CHAT_BASE_URL
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        recommended: null,
+        working: [],
+        failed: [],
+        summary: err instanceof Error ? err.message : 'URL inválida.',
+      });
+      return;
+    }
+
+    interface ProbeResult {
+      baseUrl: string;
+      providerLabel: 'Ollama' | 'OpenRouter' | 'Custom';
+      model: string;
+      ok: boolean;
+      status: number;
+      latencyMs: number;
+      error?: string;
+      sample?: string;
+    }
+
+    const working: ProbeResult[] = [];
+    const failed: ProbeResult[] = [];
+
+    const extractErrMsg = (rawText: string): string => {
+      try {
+        const j = JSON.parse(rawText) as {
+          error?: string | { message?: string };
+          message?: string;
+        };
+        if (typeof j.error === 'string' && j.error.trim()) return j.error.trim().slice(0, 160);
+        if (j.error && typeof j.error === 'object' && j.error.message) {
+          return j.error.message.trim().slice(0, 160);
+        }
+        if (typeof j.message === 'string' && j.message.trim()) return j.message.trim().slice(0, 160);
+      } catch {
+        // fallback
+      }
+      return rawText.trim().slice(0, 160) || 'Sin detalles';
+    };
+
+    const probeOpenRouter = async (): Promise<void> => {
+      const apiKey =
+        getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+      if (!apiKey) {
+        failed.push({
+          baseUrl: OPENROUTER_API_BASE_URL,
+          providerLabel: 'OpenRouter',
+          model: DEFAULT_OPENROUTER_MODEL,
+          ok: false,
+          status: 400,
+          latencyMs: 0,
+          error: 'Falta OPENROUTER_API_KEY en el archivo .env del servidor.',
+        });
+        return;
+      }
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': process.env.APP_URL?.trim() || resolveReqOrigin(req),
+        'X-Title': 'SillyTavern Studio',
+      };
+
+      const priorityModels = [
+        DEFAULT_OPENROUTER_MODEL,
+        'google/gemma-3-27b-it:free',
+        'google/gemma-3-12b-it:free',
+        'google/gemma-3-4b-it:free',
+        'meta-llama/llama-3.3-70b-instruct:free',
+        'mistralai/mistral-small-3.1-24b-instruct:free',
+        'qwen/qwen3-4b:free',
+        'openrouter/free',
+      ];
+
+      const liveFreeIds: string[] = [];
+      try {
+        const listRes = await fetch(`${OPENROUTER_API_BASE_URL}/models`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (listRes.ok) {
+          const listData = (await listRes.json()) as {
+            data?: Array<{ id?: string }>;
+          };
+          for (const item of listData.data || []) {
+            const id = (item.id || '').trim();
+            if (
+              id &&
+              id.endsWith(':free') &&
+              !/embed|whisper|tts|moderation|guard|vision-only/i.test(id)
+            ) {
+              liveFreeIds.push(id);
+            }
+          }
+        }
+      } catch {
+        // Keep curated list fallback
+      }
+
+      const candidateSet = new Set<string>();
+      const reqModelClean = (body.customModel || '').trim();
+      if (reqModelClean && reqModelClean !== 'qwen-uncensored' && reqModelClean.includes('/')) {
+        candidateSet.add(parseOpenRouterModelInput(reqModelClean).model);
+      }
+      for (const m of priorityModels) {
+        if (liveFreeIds.length === 0 || liveFreeIds.includes(m) || m === DEFAULT_OPENROUTER_MODEL || m === 'openrouter/free') {
+          candidateSet.add(m);
+        }
+      }
+      for (const m of liveFreeIds) {
+        candidateSet.add(m);
+        if (candidateSet.size >= 15) break;
+      }
+
+      const candidates = Array.from(candidateSet).slice(0, 15);
+      const testOneOpenRouter = async (modelId: string): Promise<ProbeResult> => {
+        const started = Date.now();
+        try {
+          const resp = await fetch(`${OPENROUTER_API_BASE_URL}/chat/completions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: modelId,
+              messages: [{ role: 'user', content: 'Responde solo: OK' }],
+              max_tokens: 12,
+              temperature: 0.2,
+              stream: false,
+            }),
+            signal: AbortSignal.timeout(9000),
+          });
+          const latencyMs = Date.now() - started;
+          if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => '');
+            return {
+              baseUrl: OPENROUTER_API_BASE_URL,
+              providerLabel: 'OpenRouter',
+              model: modelId,
+              ok: false,
+              status: resp.status,
+              latencyMs,
+              error: `HTTP ${resp.status}: ${extractErrMsg(errTxt)}`,
+            };
+          }
+          const json = (await resp.json().catch(() => ({}))) as {
+            choices?: Array<{ message?: { content?: string } }>;
+            error?: { message?: string } | string;
+          };
+          if (json.error) {
+            const msg = typeof json.error === 'string' ? json.error : json.error.message || 'Error';
+            return {
+              baseUrl: OPENROUTER_API_BASE_URL,
+              providerLabel: 'OpenRouter',
+              model: modelId,
+              ok: false,
+              status: 502,
+              latencyMs,
+              error: msg.slice(0, 160),
+            };
+          }
+          const sample = (json.choices?.[0]?.message?.content || '').trim();
+          if (!sample) {
+            return {
+              baseUrl: OPENROUTER_API_BASE_URL,
+              providerLabel: 'OpenRouter',
+              model: modelId,
+              ok: false,
+              status: 200,
+              latencyMs,
+              error: 'Devolvió respuesta vacía.',
+            };
+          }
+          return {
+            baseUrl: OPENROUTER_API_BASE_URL,
+            providerLabel: 'OpenRouter',
+            model: modelId,
+            ok: true,
+            status: 200,
+            latencyMs,
+            sample: sample.slice(0, 80),
+          };
+        } catch (err) {
+          return {
+            baseUrl: OPENROUTER_API_BASE_URL,
+            providerLabel: 'OpenRouter',
+            model: modelId,
+            ok: false,
+            status: 0,
+            latencyMs: Date.now() - started,
+            error: err instanceof Error ? err.message.slice(0, 140) : 'Timeout o error de red',
+          };
+        }
+      };
+
+      for (let i = 0; i < candidates.length; i += 3) {
+        const batch = candidates.slice(i, i + 3);
+        const batchResults = await Promise.all(batch.map(testOneOpenRouter));
+        for (const r of batchResults) {
+          if (r.ok) {
+            working.push(r);
+          } else {
+            failed.push(r);
+          }
+        }
+        if (working.filter((w) => w.providerLabel === 'OpenRouter').length >= 3) {
+          break;
+        }
+      }
+    };
+
+    const probeOllamaOrCustom = async (targetUrlObj: URL): Promise<void> => {
+      const originRoot = `${targetUrlObj.protocol}//${targetUrlObj.host}`;
+      const baseClean = targetUrlObj.toString().replace(/\/+$/, '');
+      const apiKey = process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+      let ollamaModels: Array<{ name: string; size: number }> = [];
+      let isOllama = targetUrlObj.port === '11434';
+
+      try {
+        const tagsRes = await fetch(`${originRoot}/api/tags`, {
+          headers,
+          signal: AbortSignal.timeout(4000),
+        });
+        if (tagsRes.ok) {
+          isOllama = true;
+          const data = (await tagsRes.json()) as {
+            models?: Array<{ name?: string; model?: string; size?: number }>;
+          };
+          ollamaModels = (data.models || [])
+            .map((m) => ({
+              name: (m.name || m.model || '').trim(),
+              size: typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : 0,
+            }))
+            .filter((m) => Boolean(m.name))
+            .sort((a, b) => a.size - b.size);
+        }
+      } catch {
+        // May be non-Ollama OpenAI /v1 server
+      }
+
+      if (isOllama && ollamaModels.length > 0) {
+        // Test sequentially starting from lightest model so VPS RAM never spikes
+        for (const m of ollamaModels.slice(0, 8)) {
+          const started = Date.now();
+          try {
+            const chatRes = await fetch(`${originRoot}/api/chat`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                model: m.name,
+                messages: [{ role: 'user', content: 'Responde solo: OK' }],
+                stream: false,
+                keep_alive: '30s',
+                options: {
+                  num_predict: 10,
+                  num_ctx: 512,
+                  temperature: 0.2,
+                },
+              }),
+              signal: AbortSignal.timeout(18000),
+            });
+            const latencyMs = Date.now() - started;
+            if (!chatRes.ok) {
+              const errTxt = await chatRes.text().catch(() => '');
+              failed.push({
+                baseUrl: originRoot,
+                providerLabel: 'Ollama',
+                model: m.name,
+                ok: false,
+                status: chatRes.status,
+                latencyMs,
+                error: `HTTP ${chatRes.status}: ${extractErrMsg(errTxt)}`,
+              });
+              continue;
+            }
+            const json = (await chatRes.json().catch(() => ({}))) as {
+              message?: { content?: string };
+              response?: string;
+            };
+            const sample = (json.message?.content || json.response || '').trim();
+            if (!sample) {
+              failed.push({
+                baseUrl: originRoot,
+                providerLabel: 'Ollama',
+                model: m.name,
+                ok: false,
+                status: 200,
+                latencyMs,
+                error: 'Devolvió texto vacío.',
+              });
+              continue;
+            }
+            working.push({
+              baseUrl: originRoot,
+              providerLabel: 'Ollama',
+              model: m.name,
+              ok: true,
+              status: 200,
+              latencyMs,
+              sample: sample.slice(0, 80),
+            });
+            if (working.filter((w) => w.providerLabel === 'Ollama').length >= 3) {
+              break;
+            }
+          } catch (err) {
+            failed.push({
+              baseUrl: originRoot,
+              providerLabel: 'Ollama',
+              model: m.name,
+              ok: false,
+              status: 0,
+              latencyMs: Date.now() - started,
+              error: err instanceof Error ? err.message.slice(0, 140) : 'Error conectando a Ollama',
+            });
+          }
+        }
+        return;
+      }
+
+      if (isOllama) {
+        failed.push({
+          baseUrl: originRoot,
+          providerLabel: 'Ollama',
+          model: 'ollama-local',
+          ok: false,
+          status: 503,
+          latencyMs: 0,
+          error: `Ollama en ${originRoot} no respondió o no tiene modelos instalados.`,
+        });
+        return;
+      }
+
+      // OpenAI-compatible /v1/models fallback probe
+      const modelsUrl = baseClean.endsWith('/v1')
+        ? `${baseClean}/models`
+        : `${originRoot}/v1/models`;
+      const chatUrl = baseClean.endsWith('/chat/completions')
+        ? baseClean
+        : baseClean.endsWith('/v1')
+          ? `${baseClean}/chat/completions`
+          : `${originRoot}/v1/chat/completions`;
+      let customCandidates: string[] = [];
+      try {
+        const listRes = await fetch(modelsUrl, {
+          headers,
+          signal: AbortSignal.timeout(5000),
+        });
+        if (listRes.ok) {
+          const listJson = (await listRes.json()) as { data?: Array<{ id?: string }> };
+          customCandidates = (listJson.data || [])
+            .map((m) => (m.id || '').trim())
+            .filter(Boolean)
+            .slice(0, 8);
+        }
+      } catch {
+        // Ignore
+      }
+      if (customCandidates.length === 0 && body.customModel?.trim()) {
+        customCandidates = [body.customModel.trim()];
+      }
+      if (customCandidates.length === 0) {
+        failed.push({
+          baseUrl: originRoot,
+          providerLabel: isOllama ? 'Ollama' : 'Custom',
+          model: body.customModel?.trim() || 'sin-modelo',
+          ok: false,
+          status: 404,
+          latencyMs: 0,
+          error: isOllama
+            ? `Ollama en ${originRoot} no tiene modelos instalados o no respondió.`
+            : `No se encontraron modelos en ${baseClean}.`,
+        });
+        return;
+      }
+
+      for (const mName of customCandidates) {
+        const started = Date.now();
+        try {
+          const resp = await fetch(chatUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: mName,
+              messages: [{ role: 'user', content: 'Responde solo: OK' }],
+              max_tokens: 10,
+              stream: false,
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          const latencyMs = Date.now() - started;
+          if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => '');
+            failed.push({
+              baseUrl: baseClean,
+              providerLabel: 'Custom',
+              model: mName,
+              ok: false,
+              status: resp.status,
+              latencyMs,
+              error: `HTTP ${resp.status}: ${extractErrMsg(errTxt)}`,
+            });
+            continue;
+          }
+          const json = (await resp.json().catch(() => ({}))) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const sample = (json.choices?.[0]?.message?.content || '').trim();
+          if (sample) {
+            working.push({
+              baseUrl: baseClean,
+              providerLabel: 'Custom',
+              model: mName,
+              ok: true,
+              status: 200,
+              latencyMs,
+              sample: sample.slice(0, 80),
+            });
+            break;
+          }
+        } catch (err) {
+          failed.push({
+            baseUrl: baseClean,
+            providerLabel: 'Custom',
+            model: mName,
+            ok: false,
+            status: 0,
+            latencyMs: Date.now() - started,
+            error: err instanceof Error ? err.message.slice(0, 140) : 'Error de red',
+          });
+        }
+      }
+    };
+
+    const primaryIsOpenRouter = isOpenRouterUrl(primaryUrl);
+    if (primaryIsOpenRouter) {
+      await probeOpenRouter();
+      if (working.length === 0) {
+        try {
+          const localOllama = new URL('http://127.0.0.1:11434');
+          await probeOllamaOrCustom(localOllama);
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      await probeOllamaOrCustom(primaryUrl);
+      if (working.length === 0 && (getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim())) {
+        await probeOpenRouter();
+      }
+    }
+
+    const recommended = working[0] || null;
+    const summary = recommended
+      ? `Listo: ${recommended.providerLabel} (${recommended.model}) respondió en ${recommended.latencyMs} ms. ${working.length} modelo(s) funcionando, ${failed.length} descartado(s).`
+      : `Ningún completador respondió con éxito (${failed.length} probado(s)). ${failed[0]?.error || ''}`.trim();
+
+    res.json({
+      ok: Boolean(recommended),
+      recommended,
+      working,
+      failed,
+      summary,
+    });
+  });
+
   const resolveReqOrigin = (req: Request): string => {
     const headerOrigin =
       typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';

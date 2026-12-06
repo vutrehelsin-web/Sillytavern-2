@@ -16,12 +16,14 @@ import {
   RotateCcw,
   Save,
   Settings,
+  Sparkles,
   Square,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import type {
+  AutodetectChatResponse,
   CharacterCard,
   ChatMessage,
   SceneState,
@@ -80,6 +82,8 @@ interface ConfigMenuModalProps {
   savedConfig: OllamaStudioConfig;
   onSaveConfig: (next: OllamaStudioConfig) => Promise<void>;
   ollamaBaseUrl: string;
+  autodetectingModel?: boolean;
+  onAutodetectModel?: (overrideBaseUrl?: string) => Promise<AutodetectChatResponse>;
   characters: CharacterCard[];
   activeCharacter: CharacterCard;
   worlds: WorldInfo[];
@@ -143,6 +147,8 @@ export function ConfigMenuModal({
   savedConfig,
   onSaveConfig,
   ollamaBaseUrl,
+  autodetectingModel = false,
+  onAutodetectModel,
   characters,
   activeCharacter,
   worlds,
@@ -193,6 +199,8 @@ export function ConfigMenuModal({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [duplicateSource, setDuplicateSource] = useState<string | null>(null);
   const [duplicateTargetName, setDuplicateTargetName] = useState('');
+  const [autodetectResult, setAutodetectResult] = useState<AutodetectChatResponse | null>(null);
+  const [autodetectError, setAutodetectError] = useState<string | null>(null);
 
   // Prompt tab state
   const [focusedPromptField, setFocusedPromptField] = useState<
@@ -265,6 +273,32 @@ export function ConfigMenuModal({
     if (!isOpen) return;
     void fetchInstalledModels();
   }, [isOpen, fetchInstalledModels]);
+
+  const handleAutodetectInModal = async () => {
+    if (!onAutodetectModel) return;
+    setAutodetectError(null);
+    try {
+      const result = await onAutodetectModel(ollamaBaseUrl);
+      setAutodetectResult(result);
+      if (result.recommended) {
+        const chosen = result.recommended.model;
+        setDraft((prev) => ({
+          ...prev,
+          active_model: chosen,
+          models: {
+            ...prev.models,
+            [chosen]: prev.models[chosen] ?? createDefaultModelParams(),
+          },
+        }));
+        setSelectedModel(chosen);
+      }
+      void fetchInstalledModels();
+    } catch (err) {
+      setAutodetectError(
+        err instanceof Error ? err.message : 'No se pudo completar la autodetección.'
+      );
+    }
+  };
 
   // Ensure selectedModel always has an entry in draft.models
   const ensureModelBlock = useCallback(
@@ -1033,18 +1067,85 @@ export function ConfigMenuModal({
                       </span>
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void fetchInstalledModels()}
-                    disabled={loadingModels}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin' : ''}`}
-                    />
-                    <span>Actualizar lista</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {onAutodetectModel && (
+                      <button
+                        type="button"
+                        onClick={() => void handleAutodetectInModal()}
+                        disabled={autodetectingModel || loadingModels}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {autodetectingModel ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {autodetectingModel ? 'Autodetectando...' : 'Autodetectar'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void fetchInstalledModels()}
+                      disabled={loadingModels || autodetectingModel}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin' : ''}`}
+                      />
+                      <span>Actualizar lista</span>
+                    </button>
+                  </div>
                 </div>
+
+                {autodetectError && (
+                  <div className="rounded-lg border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-200">
+                    {autodetectError}
+                  </div>
+                )}
+
+                {autodetectResult && (
+                  <div
+                    className={`rounded-lg border px-4 py-3 text-xs space-y-2 ${
+                      autodetectResult.ok
+                        ? 'border-emerald-700/60 bg-emerald-950/25 text-emerald-100'
+                        : 'border-red-800/70 bg-red-950/35 text-red-200'
+                    }`}
+                  >
+                    <p className="font-medium">{autodetectResult.summary}</p>
+                    {autodetectResult.working.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {autodetectResult.working.map((w) => (
+                          <button
+                            key={`${w.baseUrl}::${w.model}`}
+                            type="button"
+                            onClick={() => {
+                              setDraft((prev) => ({
+                                ...prev,
+                                active_model: w.model,
+                                models: {
+                                  ...prev.models,
+                                  [w.model]:
+                                    prev.models[w.model] ??
+                                    createDefaultModelParams(),
+                                },
+                              }));
+                              setSelectedModel(w.model);
+                            }}
+                            className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
+                              draft.active_model === w.model
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-semibold'
+                                : 'bg-[#0d1117] text-emerald-200 border-emerald-700/60 hover:border-emerald-400'
+                            }`}
+                          >
+                            ✓ {w.model} · {w.providerLabel} · {w.latencyMs} ms
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {modelsError && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-200">

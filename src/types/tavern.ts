@@ -178,3 +178,22 @@ export interface ServerConfigInfo {
   lanUrls?: string[];
   studioConfig?: unknown;
 }
+
+export interface AutodetectProbeResult {
+  baseUrl: string;
+  providerLabel: 'Ollama' | 'OpenRouter' | 'Custom';
+  model: string;
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  error?: string;
+  sample?: string;
+}
+
+export interface AutodetectChatResponse {
+  ok: boolean;
+  recommended: AutodetectProbeResult | null;
+  working: AutodetectProbeResult[];
+  failed: AutodetectProbeResult[];
+  summary: string;
+}

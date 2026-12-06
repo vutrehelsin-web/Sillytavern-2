@@ -7,11 +7,13 @@ import {
   Loader2,
   Play,
   RotateCcw,
+  Sparkles,
   Trash2,
   Upload,
   Volume2,
 } from 'lucide-react';
 import type {
+  AutodetectChatResponse,
   CharacterCard,
   ChatModelConfig,
   ServerConfigInfo,
@@ -44,6 +46,8 @@ interface SettingsViewProps {
   onImportUnifiedJson: (rawJson: string) => void;
   onResetFromZero: () => Promise<void>;
   onRestoreStarterCami: () => Promise<void>;
+  autodetectingModel?: boolean;
+  onAutodetectModel?: (overrideBaseUrl?: string) => Promise<AutodetectChatResponse>;
 }
 
 export function SettingsView({
@@ -58,6 +62,8 @@ export function SettingsView({
   onImportUnifiedJson,
   onResetFromZero,
   onRestoreStarterCami,
+  autodetectingModel = false,
+  onAutodetectModel,
 }: SettingsViewProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [jsonDraft, setJsonDraft] = useState('');
@@ -79,6 +85,9 @@ export function SettingsView({
   const [detectedModels, setDetectedModels] = useState<string[]>([]);
   const [detectingModels, setDetectingModels] = useState(false);
   const [modelDetectError, setModelDetectError] = useState<string | null>(null);
+  const [autodetectResult, setAutodetectResult] = useState<AutodetectChatResponse | null>(null);
+  const [autodetectError, setAutodetectError] = useState<string | null>(null);
+  const [showFailedProbes, setShowFailedProbes] = useState(false);
   const [testingChat, setTestingChat] = useState(false);
   const [chatTestResult, setChatTestResult] = useState<{
     ok: boolean;
@@ -251,6 +260,33 @@ export function SettingsView({
     });
     setModelDetectError(null);
     setChatTestResult(null);
+  };
+
+  const handleRunAutodetect = async (overrideBaseUrl?: string) => {
+    if (!onAutodetectModel) return;
+    setAutodetectError(null);
+    setModelDetectError(null);
+    setShowFailedProbes(false);
+    try {
+      const result = await onAutodetectModel(overrideBaseUrl);
+      setAutodetectResult(result);
+      if (result.working.length > 0) {
+        setDetectedModels(result.working.map((w) => w.model));
+        setChatTestResult({
+          ok: true,
+          message: `Autodetectado: ${result.recommended?.model} (${result.recommended?.latencyMs} ms). ${result.recommended?.sample ? `Respuesta: "${result.recommended.sample}"` : ''}`,
+        });
+      } else {
+        setChatTestResult({
+          ok: false,
+          message: result.summary,
+        });
+      }
+    } catch (err) {
+      setAutodetectError(
+        err instanceof Error ? err.message : 'No se pudo completar la autodetección.'
+      );
+    }
   };
 
   const usingOpenRouter = isOpenRouterEndpoint(chatConfig.customBaseUrl);
@@ -835,6 +871,23 @@ export function SettingsView({
 
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
+              {onAutodetectModel && (
+                <button
+                  type="button"
+                  onClick={() => void handleRunAutodetect()}
+                  disabled={autodetectingModel || detectingModels}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                >
+                  {autodetectingModel ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {autodetectingModel ? 'Autodetectando...' : 'Autodetectar'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleUseLocalOllama}
@@ -852,7 +905,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => void handleDetectOllamaModels()}
-                disabled={detectingModels}
+                disabled={detectingModels || autodetectingModel}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 disabled:opacity-50 cursor-pointer"
               >
                 {detectingModels && <Loader2 className="w-3 h-3 animate-spin" />}
@@ -861,6 +914,78 @@ export function SettingsView({
                 </span>
               </button>
             </div>
+
+            {autodetectError && (
+              <div className="rounded-lg border border-red-800/70 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-200">
+                {autodetectError}
+              </div>
+            )}
+
+            {autodetectResult && (
+              <div
+                className={`rounded-lg border px-4 py-3 text-xs space-y-2.5 ${
+                  autodetectResult.ok
+                    ? 'border-emerald-700/60 bg-emerald-950/25 text-emerald-100'
+                    : 'border-red-800/70 bg-red-950/35 text-red-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{autodetectResult.summary}</span>
+                  {autodetectResult.failed.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowFailedProbes((v) => !v)}
+                      className="text-[11px] underline text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      {showFailedProbes
+                        ? 'Ocultar descartados'
+                        : `Ver ${autodetectResult.failed.length} con error`}
+                    </button>
+                  )}
+                </div>
+
+                {autodetectResult.working.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {autodetectResult.working.map((w) => {
+                      const active =
+                        chatConfig.customModel === w.model &&
+                        normalizeChatBaseUrl(chatConfig.customBaseUrl) ===
+                          normalizeChatBaseUrl(w.baseUrl);
+                      return (
+                        <button
+                          key={`${w.baseUrl}::${w.model}`}
+                          type="button"
+                          onClick={() =>
+                            onChangeChatConfig({
+                              provider: 'custom',
+                              customBaseUrl: normalizeChatBaseUrl(w.baseUrl),
+                              customModel: w.model,
+                            })
+                          }
+                          className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
+                            active
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-semibold'
+                              : 'bg-[#0d1117] text-emerald-200 border-emerald-700/60 hover:border-emerald-400'
+                          }`}
+                        >
+                          ✓ {w.model} · {w.providerLabel} · {w.latencyMs} ms
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {showFailedProbes && autodetectResult.failed.length > 0 && (
+                  <div className="max-h-36 overflow-y-auto rounded bg-[#0d1117]/90 border border-slate-800 p-2.5 space-y-1 font-mono-tabular text-[11px] text-slate-400">
+                    {autodetectResult.failed.map((f, idx) => (
+                      <div key={`${f.model}-${idx}`} className="truncate">
+                        <span className="text-red-300">✕ {f.model}</span> — {f.error}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {usingOpenRouter && (
               <p
