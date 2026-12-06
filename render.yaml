@@ -10,7 +10,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: PORT
-        value: "8000"
+        value: "8010"
       - key: NODE_VERSION
         value: 22.23.5
       - key: GEMINI_API_KEY

@@ -37,9 +37,12 @@ import {
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
-const PORT = process.argv.includes('--port=8000')
-  ? 8000
-  : Number(process.env.PORT) || (IS_PROD ? 8000 : 3000);
+const portArg = process.argv.find((arg) => /^--port=\d+$/.test(arg));
+const explicitPort = portArg ? Number(portArg.split('=')[1]) : NaN;
+const PORT =
+  Number.isFinite(explicitPort) && explicitPort > 0
+    ? explicitPort
+    : Number(process.env.PORT) || (IS_PROD ? 8010 : 3000);
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
@@ -2020,6 +2023,10 @@ async function startServer(): Promise<void> {
     if (!origin) return false;
     if (
       configuredOrigins.has('*') ||
+      origin === `http://127.0.0.1:${PORT}` ||
+      origin === `http://localhost:${PORT}` ||
+      origin === 'http://127.0.0.1:8010' ||
+      origin === 'http://localhost:8010' ||
       origin === 'http://127.0.0.1:8000' ||
       origin === 'http://localhost:8000' ||
       configuredOrigins.has(origin)
@@ -2030,7 +2037,7 @@ async function startServer(): Promise<void> {
       const u = new URL(origin);
       return (
         u.protocol === 'http:' &&
-        u.port === '8000' &&
+        (u.port === String(PORT) || u.port === '8010' || u.port === '8000') &&
         net.isIPv4(u.hostname) &&
         isPrivateIp(u.hostname)
       );
