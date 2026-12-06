@@ -4,6 +4,8 @@ export type TtsEngineMode = 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom';
 
 export type TtsTextFilter = 'all' | 'dialogue_only' | 'strip_asterisks';
 
+export type EmotionalEnergy = 'alta' | 'media' | 'baja';
+
 export interface LorebookEntry {
   id: string;
   name: string;
@@ -44,9 +46,65 @@ export interface UserPersona {
   description: string;
 }
 
+export interface UserProfile {
+  version: 1;
+  nombre: string;
+  apodo: string;
+  como_me_llama: string;
+  pronombres: string;
+  edad: number | null;
+  descripcion_fisica: string;
+  como_hablo: string;
+  gustos: string[];
+  limites: string[];
+  mood_base: string;
+  aprendizajes: string[];
+}
+
+export interface EmotionalReading {
+  lee: string;
+  energia: EmotionalEnergy;
+  adaptacion: string;
+  intensidad: number;
+  nombra: 'si' | 'no';
+  source: 'model' | 'heuristic';
+  updatedAt: number;
+}
+
+export type PhotoTriggerKind = 'explicit' | 'new_place' | 'milestone' | 'random';
+
+export interface SceneState {
+  version: 1;
+  characterId: string;
+  emotional: EmotionalReading;
+  decayTurnsRemaining: number;
+  turnsWithoutSignal: number;
+  lugarActual: string;
+  ropaActual: string;
+  iluminacion: string;
+  hitoRelacion: string;
+  seenPlaces: string[];
+  triggeredMilestones: string[];
+  turnsSinceLastPhoto: number;
+  hasSentPhotoBefore: boolean;
+  turnCount: number;
+}
+
+export interface PhotoMessageData {
+  media_id: string;
+  url: string;
+  caption?: string;
+  tags: string[];
+  trigger: PhotoTriggerKind;
+  seed?: number;
+  aspectRatio: '3:4';
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
+  type?: 'text' | 'photo';
+  photo?: PhotoMessageData;
   swipes: string[];
   swipeIndex: number;
   timestamp: number;
@@ -74,11 +132,13 @@ export interface ChatModelConfig {
   geminiModel: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
   customBaseUrl: string;
   customModel: string;
+  openrouterPreset?: string;
   contextDepth: number;
   temperature: number;
   maxTokens: number;
   globalSystemPrompt: string;
   postHistoryNote?: string;
+  photoRandomChance?: number;
 }
 
 export interface WavVoiceAsset {
@@ -104,6 +164,8 @@ export interface ServerConfigInfo {
   hasChatterboxUrl: boolean;
   chatterboxUrlConfigured: string;
   hasCustomChatKey: boolean;
+  hasOpenRouterKey?: boolean;
+  openrouterEndpoint?: string;
   hasTtsApiKey: boolean;
   defaultTtsEngine: TtsEngineMode;
   defaultTtsEndpoint: string;
@@ -111,4 +173,5 @@ export interface ServerConfigInfo {
   defaultCustomBaseUrl: string;
   defaultCustomModel: string;
   lanUrls?: string[];
+  studioConfig?: unknown;
 }

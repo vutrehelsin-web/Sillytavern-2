@@ -10,6 +10,30 @@ import fs from 'node:fs';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
+import type {
+  CharacterCard,
+  PhotoTriggerKind,
+  SceneState,
+  UserProfile,
+} from './src/types/tavern.ts';
+import {
+  buildActiveSceneInjection,
+  buildCharacterPhotoPrompt,
+  buildDistilledUserSheet,
+  buildEmotionalSystemDirective,
+  buildTurnPacingConstraint,
+  createDefaultUserProfile,
+  DEFAULT_OPENROUTER_MODEL,
+  getCharacterAddressName,
+  migrateSceneState,
+  migrateUserProfile,
+  NON_AGGRESSIVE_ROLEPLAY_RULES,
+  normalizeChatBaseUrl,
+  OPENROUTER_API_BASE_URL,
+  parseOpenRouterModelInput,
+  PHOTO_COOLDOWN_TURNS,
+  stripEstadoForDisplay,
+} from './src/utils/roleplayCore.ts';
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
@@ -20,13 +44,18 @@ const PORT = process.argv.includes('--port=8000')
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
 const AVATARS_DIR = path.resolve(DATA_DIR, 'avatars');
+const PHOTOS_DIR = path.resolve(DATA_DIR, 'photos');
 const TELEGRAM_DATA_DIR = path.resolve(DATA_DIR, 'telegram');
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
 const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
+const OLLAMA_CONFIG_FILE = path.resolve(DATA_DIR, 'ollama-config.json');
+const USER_PROFILE_FILE = path.resolve(DATA_DIR, 'user-profile.json');
+const SCENE_STATE_FILE = path.resolve(DATA_DIR, 'scene-state.json');
 
 function ensureDataDirs(): void {
   fs.mkdirSync(VOICES_DIR, { recursive: true });
   fs.mkdirSync(AVATARS_DIR, { recursive: true });
+  fs.mkdirSync(PHOTOS_DIR, { recursive: true });
   fs.mkdirSync(TELEGRAM_DATA_DIR, { recursive: true });
 }
 
@@ -108,6 +137,27 @@ function getElevenLabsApiKey(): string {
     return '';
   }
   return cleaned;
+}
+
+function getOpenRouterApiKey(): string {
+  const cleaned = (process.env.OPENROUTER_API_KEY || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^Bearer\s+/i, '')
+    .trim();
+  if (
+    !cleaned ||
+    cleaned === 'MY_OPENROUTER_API_KEY' ||
+    cleaned === 'TU_OPENROUTER_API_KEY'
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+function isOpenRouterUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
 }
 
 const DEFAULT_RENDER_TTS_URL = 'https://tts-delivery.onrender.com';
@@ -1367,41 +1417,84 @@ interface ChatRequestBody {
   provider?: 'gemini' | 'custom';
   model?: string;
   customBaseUrl?: string;
+  openrouterPreset?: string;
   temperature?: number;
   maxTokens?: number;
+  top_p?: number;
+  top_k?: number;
+  min_p?: number;
+  repeat_penalty?: number;
+  repeat_last_n?: number;
+  num_ctx?: number;
+  seed?: number;
+  stop?: string[];
   globalSystemPrompt?: string;
   postHistoryNote?: string;
   continueMode?: boolean;
   character?: IncomingCharacter;
   userPersona?: { name?: string; description?: string };
+  userProfile?: Partial<UserProfile>;
+  sceneState?: Partial<SceneState>;
   worldName?: string;
   worldDescription?: string;
   worldInfo?: IncomingLoreEntry[];
   messages?: IncomingMessage[];
 }
 
+function resolveBodyUserProfile(body: ChatRequestBody): UserProfile {
+  const migrated = migrateUserProfile(
+    body.userProfile || createDefaultUserProfile(body.userPersona?.name || '')
+  );
+  if (
+    !migrated.nombre &&
+    body.userPersona?.name?.trim() &&
+    body.userPersona.name.trim().toLowerCase() !== 'admin'
+  ) {
+    migrated.nombre = body.userPersona.name.trim();
+  }
+  return migrated;
+}
+
 function buildPostHistoryNote(body: ChatRequestBody): string {
-  const raw = body.postHistoryNote?.trim();
-  if (!raw) return '';
   const charName = (body.character?.name || 'Personaje').trim();
-  const userName = (body.userPersona?.name || 'admin').trim();
-  return applyMacros(raw, charName, userName);
+  const profile = resolveBodyUserProfile(body);
+  const userName = getCharacterAddressName(profile, body.userPersona?.name);
+  const raw = body.postHistoryNote?.trim();
+  const sceneState = body.sceneState
+    ? migrateSceneState(body.sceneState, { name: charName })
+    : null;
+  const pacingNote = buildTurnPacingConstraint(
+    body.messages || [],
+    sceneState?.emotional.intensidad ?? 3
+  );
+  const combined = [
+    raw ? applyMacros(raw, charName, userName) : '',
+    applyMacros(pacingNote, charName, userName),
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return combined;
 }
 
 function buildSystemInstruction(body: ChatRequestBody): string {
   const charName = (body.character?.name || 'Personaje').trim();
-  const userName = (body.userPersona?.name || 'admin').trim();
+  const profile = resolveBodyUserProfile(body);
+  const userName = getCharacterAddressName(profile, body.userPersona?.name);
   const parts: string[] = [];
 
   if (body.globalSystemPrompt?.trim()) {
     parts.push(applyMacros(body.globalSystemPrompt.trim(), charName, userName));
   }
+
+  parts.push(applyMacros(NON_AGGRESSIVE_ROLEPLAY_RULES, charName, userName));
+  parts.push(applyMacros(buildEmotionalSystemDirective(), charName, userName));
+
   if (body.character?.systemPrompt?.trim()) {
     parts.push(applyMacros(body.character.systemPrompt.trim(), charName, userName));
   }
 
   parts.push(`Nombre del personaje ({{char}}): ${charName}`);
-  parts.push(`Nombre del usuario ({{user}}): ${userName}`);
+  parts.push(`Cómo llamas a {{user}}: ${userName}`);
 
   if (body.character?.description?.trim()) {
     parts.push(
@@ -1418,9 +1511,24 @@ function buildSystemInstruction(body: ChatRequestBody): string {
       `Escenario actual:\n${applyMacros(body.character.scenario.trim(), charName, userName)}`
     );
   }
-  if (body.userPersona?.description?.trim()) {
+
+  const distilledSheet = applyMacros(
+    buildDistilledUserSheet(profile),
+    charName,
+    userName
+  );
+  if (distilledSheet) {
+    parts.push(distilledSheet);
+  } else if (body.userPersona?.description?.trim()) {
     parts.push(
       `Sobre ${userName}:\n${applyMacros(body.userPersona.description.trim(), charName, userName)}`
+    );
+  }
+
+  if (body.sceneState) {
+    const migratedScene = migrateSceneState(body.sceneState, { name: charName });
+    parts.push(
+      applyMacros(buildActiveSceneInjection(migratedScene), charName, userName)
     );
   }
 
@@ -1583,10 +1691,11 @@ async function handleCustomChat(
   continueMode: boolean,
   postHistoryNote = ''
 ): Promise<void> {
-  const rawBase =
+  const rawBaseInput =
     body.customBaseUrl?.trim() ||
     process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
     'http://127.0.0.1:11434';
+  const rawBase = normalizeChatBaseUrl(rawBaseInput);
 
   let validatedBase: URL;
   try {
@@ -1596,27 +1705,56 @@ async function handleCustomChat(
     );
   } catch (err) {
     res.status(400).json({
-      error: err instanceof Error ? err.message : 'URL de Ollama inválida.',
+      error: err instanceof Error ? err.message : 'URL de chat inválida.',
     });
     return;
   }
 
-  const normalized = validatedBase.toString().replace(/\/+$/, '');
+  const isOpenRouter = isOpenRouterUrl(validatedBase);
+  const normalized = isOpenRouter
+    ? OPENROUTER_API_BASE_URL
+    : validatedBase.toString().replace(/\/+$/, '');
   const isOllamaHost =
-    validatedBase.port === '11434' ||
-    normalized.endsWith('/api/chat') ||
-    !normalized.endsWith('/v1');
-  const isExplicitOpenAi = normalized.endsWith('/chat/completions');
+    !isOpenRouter &&
+    (validatedBase.port === '11434' ||
+      normalized.endsWith('/api/chat') ||
+      !normalized.endsWith('/v1'));
+  const isExplicitOpenAi = isOpenRouter || normalized.endsWith('/chat/completions');
   const isNativeOllamaChat = !isExplicitOpenAi && isOllamaHost;
-  const targetUrl = normalized.endsWith('/api/chat') || isExplicitOpenAi
-    ? normalized
-    : isNativeOllamaChat
-      ? `${normalized.replace(/\/v1$/, '')}/api/chat`
-      : `${normalized}/chat/completions`;
+  const targetUrl = isOpenRouter
+    ? `${OPENROUTER_API_BASE_URL}/chat/completions`
+    : normalized.endsWith('/api/chat') || isExplicitOpenAi
+      ? normalized
+      : isNativeOllamaChat
+        ? `${normalized.replace(/\/v1$/, '')}/api/chat`
+        : `${normalized}/chat/completions`;
 
-  const modelName =
-    body.model?.trim() || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored';
-  const apiKey = process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+  const requestedModel =
+    body.model?.trim() ||
+    (isOpenRouter
+      ? process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL
+      : process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored');
+
+  const openRouterTarget = isOpenRouter
+    ? parseOpenRouterModelInput(
+        requestedModel,
+        body.openrouterPreset ?? process.env.OPENROUTER_PRESET
+      )
+    : { model: requestedModel };
+  const modelName = openRouterTarget.model;
+
+  // Credential boundary: OPENROUTER_API_KEY is sent ONLY to verified openrouter.ai hosts.
+  const apiKey = isOpenRouter
+    ? getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim() || ''
+    : process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+
+  if (isOpenRouter && !apiKey) {
+    res.status(400).json({
+      error:
+        'Falta OPENROUTER_API_KEY en el servidor (.env o Secrets) para usar OpenRouter.',
+    });
+    return;
+  }
 
   const openAiMessages: Array<{
     role: 'system' | 'user' | 'assistant';
@@ -1649,44 +1787,91 @@ async function handleCustomChat(
   if (apiKey) {
     headers.Authorization = `Bearer ${apiKey}`;
   }
+  if (isOpenRouter) {
+    const referer = process.env.APP_URL?.trim();
+    headers['HTTP-Referer'] =
+      referer && /^https?:\/\//i.test(referer) ? referer : 'http://127.0.0.1:3000';
+    headers['X-Title'] = 'SillyTavern Studio';
+  }
 
-  const temperature =
-    typeof body.temperature === 'number'
-      ? Math.min(2, Math.max(0, body.temperature))
-      : 0.85;
-  const maxTokens =
-    typeof body.maxTokens === 'number'
-      ? Math.min(4096, Math.max(64, body.maxTokens))
-      : 900;
+  const clampNum = (val: unknown, min: number, max: number, fallback: number, isInt = false) => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+    const clamped = Math.min(max, Math.max(min, val));
+    return isInt ? Math.round(clamped) : clamped;
+  };
 
-  const requestBody = isNativeOllamaChat
-    ? {
-        model: modelName,
-        messages: openAiMessages,
-        stream: true,
-        options: {
+  const temperature = clampNum(body.temperature, 0, 2, 0.75);
+  const maxTokens = clampNum(body.maxTokens, 32, 4096, 220, true);
+  const topP = clampNum(body.top_p, 0, 1, 0.9);
+  const topK = clampNum(body.top_k, 0, 200, 40, true);
+  const minP = clampNum(body.min_p, 0, 1, 0.05);
+  const repeatPenalty = clampNum(body.repeat_penalty, 0.8, 2.0, 1.12);
+  const repeatLastN = clampNum(body.repeat_last_n, 0, 2048, 256, true);
+  const numCtx = clampNum(body.num_ctx, 512, 32768, 3072, true);
+  const seed = clampNum(body.seed, -1, 2147483647, -1, true);
+  const stopList = Array.isArray(body.stop)
+    ? body.stop.filter((s): s is string => typeof s === 'string' && s.length > 0)
+    : [];
+
+  const buildRequestPayload = (includePreset: boolean) =>
+    isNativeOllamaChat
+      ? {
+          model: modelName,
+          messages: openAiMessages,
+          stream: true,
+          options: {
+            temperature,
+            top_p: topP,
+            top_k: topK,
+            min_p: minP,
+            repeat_penalty: repeatPenalty,
+            repeat_last_n: repeatLastN,
+            num_ctx: numCtx,
+            num_predict: maxTokens,
+            ...(seed >= 0 ? { seed } : {}),
+            ...(stopList.length > 0 ? { stop: stopList } : {}),
+          },
+        }
+      : {
+          model: modelName,
+          messages: openAiMessages,
           temperature,
-          top_p: 0.9,
-          repeat_penalty: 1.12,
-          num_ctx: 8192,
-          num_predict: maxTokens,
-        },
-      }
-    : {
-        model: modelName,
-        messages: openAiMessages,
-        temperature,
-        top_p: 0.9,
-        max_tokens: maxTokens,
-        stream: true,
-      };
+          top_p: topP,
+          max_tokens: maxTokens,
+          ...(stopList.length > 0 ? { stop: stopList } : {}),
+          ...(isOpenRouter && includePreset && openRouterTarget.preset
+            ? { preset: openRouterTarget.preset }
+            : {}),
+          stream: true,
+        };
 
   try {
-    const upstream = await fetch(targetUrl, {
+    let upstream = await fetch(targetUrl, {
       method: 'POST',
       headers,
-      body: JSON.stringify(requestBody),
+      body: JSON.stringify(buildRequestPayload(true)),
     });
+
+    if (!upstream.ok && isOpenRouter && openRouterTarget.preset) {
+      const errPreview = await upstream.text();
+      const lowerErr = errPreview.toLowerCase();
+      if (
+        upstream.status === 404 ||
+        (upstream.status === 400 && lowerErr.includes('preset'))
+      ) {
+        // Fallback cleanly to the base model if the user hasn't created that preset on OpenRouter
+        upstream = await fetch(targetUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(buildRequestPayload(false)),
+        });
+      } else {
+        res.status(upstream.status).json({
+          error: `OpenRouter (${modelName}) devolvió ${upstream.status}: ${errPreview.slice(0, 300)}`,
+        });
+        return;
+      }
+    }
 
     if (!upstream.ok) {
       const errText = await upstream.text();
@@ -1958,28 +2143,42 @@ async function startServer(): Promise<void> {
 
   const getScopedFiles = (telegramUserId?: number) => {
     if (!telegramUserId) {
-      return { workspaceFile: WORKSPACE_FILE, settingsFile: SETTINGS_FILE };
+      return {
+        workspaceFile: WORKSPACE_FILE,
+        settingsFile: SETTINGS_FILE,
+        ollamaConfigFile: OLLAMA_CONFIG_FILE,
+        userProfileFile: USER_PROFILE_FILE,
+        sceneStateFile: SCENE_STATE_FILE,
+      };
     }
     const workspaceFile = path.join(TELEGRAM_DATA_DIR, `workspace-${telegramUserId}.json`);
     const settingsFile = path.join(TELEGRAM_DATA_DIR, `settings-${telegramUserId}.json`);
+    const ollamaConfigFile = path.join(TELEGRAM_DATA_DIR, `ollama-config-${telegramUserId}.json`);
+    const userProfileFile = path.join(TELEGRAM_DATA_DIR, `user-profile-${telegramUserId}.json`);
+    const sceneStateFile = path.join(TELEGRAM_DATA_DIR, `scene-state-${telegramUserId}.json`);
     const allowedIds = getAllowedTelegramUserIds();
-    if (
-      allowedIds.length === 1 &&
-      allowedIds[0] === String(telegramUserId) &&
-      !fs.existsSync(workspaceFile) &&
-      fs.existsSync(WORKSPACE_FILE)
-    ) {
-      fs.copyFileSync(WORKSPACE_FILE, workspaceFile);
-    }
-    if (
-      allowedIds.length === 1 &&
-      allowedIds[0] === String(telegramUserId) &&
-      !fs.existsSync(settingsFile) &&
-      fs.existsSync(SETTINGS_FILE)
-    ) {
-      fs.copyFileSync(SETTINGS_FILE, settingsFile);
-    }
-    return { workspaceFile, settingsFile };
+    const copyIfSingleUser = (target: string, source: string) => {
+      if (
+        allowedIds.length === 1 &&
+        allowedIds[0] === String(telegramUserId) &&
+        !fs.existsSync(target) &&
+        fs.existsSync(source)
+      ) {
+        fs.copyFileSync(source, target);
+      }
+    };
+    copyIfSingleUser(workspaceFile, WORKSPACE_FILE);
+    copyIfSingleUser(settingsFile, SETTINGS_FILE);
+    copyIfSingleUser(ollamaConfigFile, OLLAMA_CONFIG_FILE);
+    copyIfSingleUser(userProfileFile, USER_PROFILE_FILE);
+    copyIfSingleUser(sceneStateFile, SCENE_STATE_FILE);
+    return {
+      workspaceFile,
+      settingsFile,
+      ollamaConfigFile,
+      userProfileFile,
+      sceneStateFile,
+    };
   };
 
   app.use('/api', (req: Request, res: Response, next) => {
@@ -1989,7 +2188,8 @@ async function startServer(): Promise<void> {
     }
     if (
       req.path.startsWith('/wav-voices/file/') ||
-      req.path.startsWith('/avatars/file/')
+      req.path.startsWith('/avatars/file/') ||
+      req.path.startsWith('/photos/file/')
     ) {
       next();
       return;
@@ -2110,6 +2310,290 @@ async function startServer(): Promise<void> {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'No se pudo guardar settings.json',
+      });
+    }
+  });
+
+  // Block 2: User profile persistence (/api/profile)
+  app.get('/api/profile', (_req: Request, res: Response) => {
+    try {
+      const { userProfileFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      if (!fs.existsSync(userProfileFile)) {
+        res.json({ profile: createDefaultUserProfile() });
+        return;
+      }
+      const raw = JSON.parse(fs.readFileSync(userProfileFile, 'utf-8'));
+      res.json({ profile: migrateUserProfile(raw) });
+    } catch {
+      res.json({ profile: createDefaultUserProfile() });
+    }
+  });
+
+  app.put('/api/profile', (req: Request, res: Response) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ error: 'Perfil de usuario inválido.' });
+        return;
+      }
+      ensureDataDirs();
+      const { userProfileFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      const migrated = migrateUserProfile(body);
+      fs.writeFileSync(userProfileFile, JSON.stringify(migrated, null, 2), 'utf-8');
+      res.json({ ok: true, profile: migrated });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo guardar user-profile.json',
+      });
+    }
+  });
+
+  // Block 3 & 5: Scene state persistence per character (/api/scene-state)
+  const readSceneStatesMap = (sceneStateFile: string): Record<string, SceneState> => {
+    if (!fs.existsSync(sceneStateFile)) return {};
+    try {
+      const raw = JSON.parse(fs.readFileSync(sceneStateFile, 'utf-8')) as Record<string, unknown>;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const out: Record<string, SceneState> = {};
+      for (const [charId, val] of Object.entries(raw)) {
+        if (!charId.trim()) continue;
+        out[charId] = migrateSceneState(val, { id: charId });
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  };
+
+  app.get('/api/scene-state', (_req: Request, res: Response) => {
+    const { sceneStateFile } = getScopedFiles(
+      res.locals.telegramUserId as number | undefined
+    );
+    res.json({ scenes: readSceneStatesMap(sceneStateFile) });
+  });
+
+  app.put('/api/scene-state', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        characterId?: string;
+        scene?: unknown;
+        scenes?: Record<string, unknown>;
+      };
+      ensureDataDirs();
+      const { sceneStateFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      const current = readSceneStatesMap(sceneStateFile);
+
+      if (body.characterId && body.scene && typeof body.scene === 'object') {
+        const cleanId = body.characterId.trim();
+        current[cleanId] = migrateSceneState(body.scene, { id: cleanId });
+      } else if (body.scenes && typeof body.scenes === 'object') {
+        for (const [charId, rawScene] of Object.entries(body.scenes)) {
+          if (!charId.trim()) continue;
+          current[charId.trim()] = migrateSceneState(rawScene, { id: charId.trim() });
+        }
+      } else {
+        res.status(400).json({ error: 'Formato inválido para guardar scene-state.' });
+        return;
+      }
+
+      fs.writeFileSync(sceneStateFile, JSON.stringify(current, null, 2), 'utf-8');
+      res.json({ ok: true, scenes: current });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo guardar scene-state.json',
+      });
+    }
+  });
+
+  // Block 5: Character photo serving & generation (aspect 3:4, low-res, 8-turn cooldown)
+  app.get('/api/photos/file/:filename', (req: Request, res: Response) => {
+    const rawName = path.basename((req.params.filename || '').trim());
+    if (!/^[a-z0-9_-]+\.(png|jpe?g|webp)$/i.test(rawName)) {
+      res.status(400).json({ error: 'Nombre de foto inválido.' });
+      return;
+    }
+    const fullPath = path.resolve(PHOTOS_DIR, rawName);
+    if (!fullPath.startsWith(PHOTOS_DIR + path.sep)) {
+      res.status(403).json({ error: 'Ruta de foto prohibida.' });
+      return;
+    }
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Foto no encontrada.' });
+      return;
+    }
+    const lower = rawName.toLowerCase();
+    const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+      ? 'image/jpeg'
+      : lower.endsWith('.webp')
+        ? 'image/webp'
+        : 'image/png';
+    res.setHeader('Content-Type', mime);
+    res.sendFile(fullPath);
+  });
+
+  app.post('/api/photos/generate', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        character?: Partial<CharacterCard>;
+        sceneState?: Partial<SceneState>;
+        trigger?: PhotoTriggerKind;
+      };
+      const char = (body.character || {}) as CharacterCard;
+      if (!char.name || !char.name.trim()) {
+        res.status(400).json({ error: 'Falta el personaje para generar la foto.' });
+        return;
+      }
+
+      const scene = migrateSceneState(body.sceneState, char);
+      if (scene.hasSentPhotoBefore && scene.turnsSinceLastPhoto < PHOTO_COOLDOWN_TURNS) {
+        res.status(200).json({
+          ok: false,
+          skipped: true,
+          reason: 'cooldown',
+          cooldownRemaining: PHOTO_COOLDOWN_TURNS - scene.turnsSinceLastPhoto,
+        });
+        return;
+      }
+
+      const allowedTriggers = new Set<PhotoTriggerKind>([
+        'explicit',
+        'new_place',
+        'milestone',
+        'random',
+      ]);
+      const trigger: PhotoTriggerKind =
+        body.trigger && allowedTriggers.has(body.trigger) ? body.trigger : 'random';
+
+      const built = buildCharacterPhotoPrompt({
+        character: char,
+        sceneState: scene,
+        trigger,
+      });
+
+      ensureDataDirs();
+      let imageBuffer: Buffer | null = null;
+      let ext = '.png';
+
+      // Option 1: Optional local SD/Comfy endpoint (IMAGE_ENDPOINT_URL)
+      const localImageUrl = (process.env.IMAGE_ENDPOINT_URL || '').trim();
+      if (localImageUrl) {
+        const validated = await validateExternalUrl(
+          normalizeHttpUrl(localImageUrl),
+          localImageUrl
+        );
+        const root = validated.toString().replace(/\/+$/, '');
+        const txt2imgUrl = root.endsWith('/sdapi/v1/txt2img')
+          ? root
+          : `${root}/sdapi/v1/txt2img`;
+        const sdRes = await fetch(txt2imgUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: built.prompt,
+            negative_prompt:
+              'text, watermark, signature, letters, logo, ui, extra fingers, deformed, studio lighting',
+            width: 576,
+            height: 768,
+            steps: 18,
+            cfg_scale: 6.5,
+            seed: built.seed,
+          }),
+          signal: AbortSignal.timeout(60000),
+        });
+        if (!sdRes.ok) {
+          throw new Error(`Endpoint local de imagen devolvió HTTP ${sdRes.status}.`);
+        }
+        const sdData = (await sdRes.json()) as { images?: string[] };
+        const b64 = sdData.images?.[0];
+        if (!b64) {
+          throw new Error('El endpoint local de imagen no devolvió ninguna foto.');
+        }
+        imageBuffer = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ''), 'base64');
+        ext = '.png';
+      } else {
+        // Option 2: Server-side Gemini image generation (gemini-3.1-flash-lite-image, 3:4)
+        const ai = getGeminiClient();
+        if (!ai) {
+          res.status(503).json({
+            error:
+              'Falta GEMINI_API_KEY o IMAGE_ENDPOINT_URL en el servidor para generar fotos en escena.',
+          });
+          return;
+        }
+        const runGeminiImg = async (withSeed: boolean) =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite-image',
+            contents: { parts: [{ text: built.prompt }] },
+            config: {
+              imageConfig: {
+                aspectRatio: '3:4',
+              },
+              ...(withSeed ? { seed: built.seed } : {}),
+            },
+          });
+
+        let response;
+        try {
+          response = await runGeminiImg(true);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/seed|INVALID_ARGUMENT/i.test(msg)) {
+            response = await runGeminiImg(false);
+          } else {
+            throw err;
+          }
+        }
+
+        for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+          if (part.inlineData?.data) {
+            imageBuffer = Buffer.from(part.inlineData.data, 'base64');
+            const mime = (part.inlineData.mimeType || '').toLowerCase();
+            ext = mime.includes('jpeg') || mime.includes('jpg')
+              ? '.jpg'
+              : mime.includes('webp')
+                ? '.webp'
+                : '.png';
+            break;
+          }
+        }
+      }
+
+      if (!imageBuffer || imageBuffer.length < 100) {
+        throw new Error('El generador de imágenes no devolvió una imagen válida.');
+      }
+
+      const mediaId = `foto_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const filename = `${mediaId}${ext}`;
+      const fullPath = path.resolve(PHOTOS_DIR, filename);
+      if (!fullPath.startsWith(PHOTOS_DIR + path.sep)) {
+        throw new Error('Ruta de archivo de foto inválida.');
+      }
+      fs.writeFileSync(fullPath, imageBuffer);
+
+      res.json({
+        ok: true,
+        photo: {
+          media_id: mediaId,
+          url: `/api/photos/file/${encodeURIComponent(filename)}`,
+          caption: built.caption || undefined,
+          tags: built.tags,
+          trigger,
+          seed: built.seed,
+          aspectRatio: '3:4',
+        },
+      });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo generar la foto en escena.',
       });
     }
   });
@@ -2480,10 +2964,227 @@ async function startServer(): Promise<void> {
     }
   });
 
+  const SERVER_PARAM_RULES: Record<
+    string,
+    { min: number; max: number; defaultVal: number; isInt: boolean }
+  > = {
+    temperature: { min: 0, max: 2, defaultVal: 0.75, isInt: false },
+    top_p: { min: 0, max: 1, defaultVal: 0.9, isInt: false },
+    top_k: { min: 0, max: 200, defaultVal: 40, isInt: true },
+    min_p: { min: 0, max: 1, defaultVal: 0.05, isInt: false },
+    repeat_penalty: { min: 0.8, max: 2.0, defaultVal: 1.12, isInt: false },
+    repeat_last_n: { min: 0, max: 2048, defaultVal: 256, isInt: true },
+    max_tokens: { min: 32, max: 4096, defaultVal: 220, isInt: true },
+    num_ctx: { min: 512, max: 32768, defaultVal: 3072, isInt: true },
+    seed: { min: -1, max: 2147483647, defaultVal: -1, isInt: true },
+  };
+
+  const buildDefaultServerOllamaConfig = () => {
+    const defaultModel = process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored';
+    return {
+      version: 1,
+      active_model: defaultModel,
+      ram_budget_gb: 2,
+      models: {
+        [defaultModel]: {
+          temperature: 0.75,
+          top_p: 0.9,
+          top_k: 40,
+          min_p: 0.05,
+          repeat_penalty: 1.12,
+          repeat_last_n: 256,
+          max_tokens: 220,
+          num_ctx: 3072,
+          seed: -1,
+          stop_sequences: ['\\n{{user}}:', '\\nUsuario:'],
+        },
+      },
+      prompts: {},
+      presets: [],
+      prompt_presets: [],
+    };
+  };
+
+  const readAndMigrateOllamaConfig = (ollamaConfigFile: string) => {
+    const fallback = buildDefaultServerOllamaConfig();
+    if (!fs.existsSync(ollamaConfigFile)) {
+      return fallback;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(ollamaConfigFile, 'utf-8')) as Record<
+        string,
+        unknown
+      >;
+      const activeModel =
+        typeof parsed.active_model === 'string' && parsed.active_model.trim()
+          ? parsed.active_model.trim()
+          : fallback.active_model;
+      const ramBudget =
+        typeof parsed.ram_budget_gb === 'number' && Number.isFinite(parsed.ram_budget_gb)
+          ? Math.min(256, Math.max(1, parsed.ram_budget_gb))
+          : 2;
+
+      const models: Record<string, Record<string, unknown>> = {};
+      if (parsed.models && typeof parsed.models === 'object') {
+        for (const [mName, mVal] of Object.entries(parsed.models as Record<string, unknown>)) {
+          if (!mName.trim() || !mVal || typeof mVal !== 'object') continue;
+          const mObj = mVal as Record<string, unknown>;
+          const normalizedBlock: Record<string, unknown> = {};
+          for (const [key, rule] of Object.entries(SERVER_PARAM_RULES)) {
+            const rawVal = mObj[key];
+            if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+              const clamped = Math.min(rule.max, Math.max(rule.min, rawVal));
+              normalizedBlock[key] = rule.isInt ? Math.round(clamped) : clamped;
+            } else {
+              normalizedBlock[key] = rule.defaultVal;
+            }
+          }
+          normalizedBlock.stop_sequences = Array.isArray(mObj.stop_sequences)
+            ? mObj.stop_sequences.filter((s): s is string => typeof s === 'string' && s.length > 0)
+            : ['\\n{{user}}:', '\\nUsuario:'];
+          models[mName.trim()] = normalizedBlock;
+        }
+      }
+      if (Object.keys(models).length === 0) {
+        models[activeModel] = { ...fallback.models[fallback.active_model] };
+      }
+
+      const prompts: Record<string, { system_prompt: string; post_history_instructions: string }> = {};
+      if (parsed.prompts && typeof parsed.prompts === 'object') {
+        for (const [charId, pVal] of Object.entries(parsed.prompts as Record<string, unknown>)) {
+          if (!charId.trim() || !pVal || typeof pVal !== 'object') continue;
+          const pObj = pVal as Record<string, unknown>;
+          prompts[charId.trim()] = {
+            system_prompt: typeof pObj.system_prompt === 'string' ? pObj.system_prompt : '',
+            post_history_instructions:
+              typeof pObj.post_history_instructions === 'string'
+                ? pObj.post_history_instructions
+                : '',
+          };
+        }
+      }
+
+      const migrated = {
+        version: 1,
+        active_model: activeModel,
+        ram_budget_gb: ramBudget,
+        models,
+        prompts,
+        presets: Array.isArray(parsed.presets) ? parsed.presets : [],
+        prompt_presets: Array.isArray(parsed.prompt_presets) ? parsed.prompt_presets : [],
+      };
+      if (parsed.version !== 1) {
+        ensureDataDirs();
+        fs.writeFileSync(ollamaConfigFile, JSON.stringify(migrated, null, 2), 'utf-8');
+      }
+      return migrated;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const validateIncomingOllamaConfig = (
+    payload: unknown
+  ): { ok: true; config: Record<string, unknown> } | { ok: false; error: string; fieldErrors: Record<string, string> } => {
+    const fieldErrors: Record<string, string> = {};
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return {
+        ok: false,
+        error: 'El cuerpo de configuración debe ser un objeto JSON.',
+        fieldErrors: { root: 'Objeto JSON inválido.' },
+      };
+    }
+    const obj = payload as Record<string, unknown>;
+    if (typeof obj.active_model !== 'string' || !obj.active_model.trim()) {
+      fieldErrors.active_model = 'active_model debe ser un texto no vacío.';
+    }
+    if (
+      typeof obj.ram_budget_gb !== 'number' ||
+      !Number.isFinite(obj.ram_budget_gb) ||
+      obj.ram_budget_gb < 1 ||
+      obj.ram_budget_gb > 256
+    ) {
+      fieldErrors.ram_budget_gb = 'ram_budget_gb debe estar entre 1 y 256.';
+    }
+
+    if (!obj.models || typeof obj.models !== 'object' || Array.isArray(obj.models)) {
+      fieldErrors.models = 'models debe ser un objeto con configuraciones por modelo.';
+    } else {
+      for (const [modelName, mVal] of Object.entries(obj.models as Record<string, unknown>)) {
+        if (!mVal || typeof mVal !== 'object' || Array.isArray(mVal)) {
+          fieldErrors[`models.${modelName}`] = 'Bloque de modelo inválido.';
+          continue;
+        }
+        const mObj = mVal as Record<string, unknown>;
+        for (const [key, rule] of Object.entries(SERVER_PARAM_RULES)) {
+          const val = mObj[key];
+          if (typeof val !== 'number' || !Number.isFinite(val)) {
+            fieldErrors[`models.${modelName}.${key}`] = `${key} debe ser numérico.`;
+          } else if (rule.isInt && !Number.isInteger(val)) {
+            fieldErrors[`models.${modelName}.${key}`] = `${key} debe ser entero.`;
+          } else if (val < rule.min || val > rule.max) {
+            fieldErrors[`models.${modelName}.${key}`] = `${key} fuera de rango (${rule.min}..${rule.max}).`;
+          }
+        }
+        if (!Array.isArray(mObj.stop_sequences)) {
+          fieldErrors[`models.${modelName}.stop_sequences`] = 'stop_sequences debe ser un arreglo.';
+        } else if (mObj.stop_sequences.some((s) => typeof s !== 'string')) {
+          fieldErrors[`models.${modelName}.stop_sequences`] = 'Todas las stop_sequences deben ser texto.';
+        }
+      }
+    }
+
+    if (!obj.prompts || typeof obj.prompts !== 'object' || Array.isArray(obj.prompts)) {
+      fieldErrors.prompts = 'prompts debe ser un objeto por personaje.';
+    } else {
+      for (const [charId, pVal] of Object.entries(obj.prompts as Record<string, unknown>)) {
+        if (!pVal || typeof pVal !== 'object' || Array.isArray(pVal)) {
+          fieldErrors[`prompts.${charId}`] = 'Bloque de prompt inválido.';
+          continue;
+        }
+        const pObj = pVal as Record<string, unknown>;
+        if (typeof pObj.system_prompt !== 'string') {
+          fieldErrors[`prompts.${charId}.system_prompt`] = 'system_prompt debe ser texto.';
+        }
+        if (typeof pObj.post_history_instructions !== 'string') {
+          fieldErrors[`prompts.${charId}.post_history_instructions`] =
+            'post_history_instructions debe ser texto.';
+        }
+      }
+    }
+
+    const keys = Object.keys(fieldErrors);
+    if (keys.length > 0) {
+      return {
+        ok: false,
+        error: fieldErrors[keys[0]],
+        fieldErrors,
+      };
+    }
+
+    return {
+      ok: true,
+      config: {
+        version: 1,
+        active_model: (obj.active_model as string).trim(),
+        ram_budget_gb: obj.ram_budget_gb as number,
+        models: obj.models,
+        prompts: obj.prompts,
+        presets: Array.isArray(obj.presets) ? obj.presets : [],
+        prompt_presets: Array.isArray(obj.prompt_presets) ? obj.prompt_presets : [],
+      },
+    };
+  };
+
   app.get('/api/config', (_req: Request, res: Response) => {
     const chatterboxUrl = getConfiguredChatterboxUrl();
     const rawChatUrl = process.env.CUSTOM_CHAT_BASE_URL?.trim() || 'http://127.0.0.1:11434';
-    const customChatUrl = rawChatUrl.replace(/\/v1\/?$/, '') || 'http://127.0.0.1:11434';
+    const customChatUrl = normalizeChatBaseUrl(rawChatUrl);
+    const { ollamaConfigFile } = getScopedFiles(
+      res.locals.telegramUserId as number | undefined
+    );
+    const studioConfig = readAndMigrateOllamaConfig(ollamaConfigFile);
+
     res.json({
       hasGeminiKey: Boolean(getGeminiClient()),
       hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
@@ -2491,21 +3192,306 @@ async function startServer(): Promise<void> {
       hasChatterboxUrl: Boolean(chatterboxUrl),
       chatterboxUrlConfigured: chatterboxUrl,
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
+      hasOpenRouterKey: Boolean(getOpenRouterApiKey()),
+      openrouterEndpoint: OPENROUTER_API_BASE_URL,
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
       defaultTtsEngine: getDefaultTtsEngine(),
       defaultTtsEndpoint: chatterboxUrl,
       defaultChatProvider: 'custom',
       defaultCustomBaseUrl: customChatUrl,
-      defaultCustomModel: process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored',
+      defaultCustomModel: studioConfig.active_model || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored',
       lanUrls: getLanUrls(),
+      ...studioConfig,
+      studioConfig,
     });
   });
 
-  app.get('/api/chat/models', async (req: Request, res: Response) => {
+  const saveOllamaConfigHandler = (req: Request, res: Response) => {
+    try {
+      const validation = validateIncomingOllamaConfig(req.body);
+      if (!validation.ok) {
+        res.status(400).json({
+          error: validation.error,
+          fieldErrors: validation.fieldErrors,
+        });
+        return;
+      }
+      ensureDataDirs();
+      const { ollamaConfigFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      fs.writeFileSync(
+        ollamaConfigFile,
+        JSON.stringify(validation.config, null, 2),
+        'utf-8'
+      );
+      res.json({ ok: true, config: validation.config });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo guardar ollama-config.json',
+      });
+    }
+  };
+
+  app.put('/api/config', saveOllamaConfigHandler);
+  app.post('/api/config', saveOllamaConfigHandler);
+
+  const resolveOllamaOrigin = async (rawInput?: string): Promise<string> => {
     const rawBase =
+      rawInput?.trim() ||
+      process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
+      'http://127.0.0.1:11434';
+    const validated = await validateExternalUrl(
+      rawBase,
+      process.env.CUSTOM_CHAT_BASE_URL
+    );
+    return `${validated.protocol}//${validated.host}`;
+  };
+
+  app.get('/api/models', async (req: Request, res: Response) => {
+    let originRoot = 'http://127.0.0.1:11434';
+    try {
+      originRoot = await resolveOllamaOrigin(
+        typeof req.query.baseUrl === 'string' ? req.query.baseUrl : undefined
+      );
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'URL de Ollama inválida.',
+        models: [],
+      });
+      return;
+    }
+
+    try {
+      const tagsRes = await fetch(`${originRoot}/api/tags`, {
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!tagsRes.ok) {
+        const errText = await tagsRes.text().catch(() => '');
+        res.status(tagsRes.status).json({
+          baseUrl: originRoot,
+          models: [],
+          error: `Ollama devolvió HTTP ${tagsRes.status}: ${errText.slice(0, 200)}`,
+        });
+        return;
+      }
+      const data = (await tagsRes.json()) as {
+        models?: Array<{
+          name?: string;
+          model?: string;
+          size?: number;
+          modified_at?: string;
+          details?: {
+            family?: string;
+            parameter_size?: string;
+            quantization_level?: string;
+          };
+        }>;
+      };
+      const models = (data.models || []).map((m) => {
+        const sizeBytes = typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : 0;
+        const sizeGb = Number((sizeBytes / 1024 ** 3).toFixed(2));
+        return {
+          name: m.name || m.model || 'modelo',
+          model: m.model || m.name || 'modelo',
+          sizeBytes,
+          sizeGb,
+          quantization: m.details?.quantization_level || 'Sin dato',
+          parameterSize: m.details?.parameter_size || 'Sin dato',
+          family: m.details?.family || '',
+          modifiedAt: m.modified_at || '',
+        };
+      });
+      res.json({ baseUrl: originRoot, models });
+    } catch (err) {
+      res.status(502).json({
+        baseUrl: originRoot,
+        models: [],
+        error:
+          err instanceof Error
+            ? `No se pudo conectar a Ollama (${originRoot}): ${err.message}`
+            : `No se pudo conectar a Ollama (${originRoot}).`,
+      });
+    }
+  });
+
+  app.post('/api/models/pull', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { name?: unknown; baseUrl?: unknown };
+    const modelName = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!modelName || !/^[a-zA-Z0-9._:/-]+$/.test(modelName)) {
+      res.status(400).json({
+        error: 'Nombre de modelo inválido para descargar (ej. qwen2.5:14b o llama3.2:3b).',
+      });
+      return;
+    }
+
+    let originRoot = 'http://127.0.0.1:11434';
+    try {
+      originRoot = await resolveOllamaOrigin(
+        typeof body.baseUrl === 'string' ? body.baseUrl : undefined
+      );
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'URL de Ollama inválida.',
+      });
+      return;
+    }
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+
+    try {
+      const upstream = await fetch(`${originRoot}/api/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: modelName, stream: true }),
+        signal: abortController.signal,
+      });
+
+      if (!upstream.ok) {
+        const errText = await upstream.text().catch(() => '');
+        writeSseEvent(res, {
+          error: `Ollama rechazó la descarga (${upstream.status}): ${errText.slice(0, 240)}`,
+        });
+        res.end();
+        return;
+      }
+
+      if (!upstream.body) {
+        writeSseEvent(res, { error: 'Stream vacío al descargar desde Ollama.' });
+        res.end();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          try {
+            const parsed = JSON.parse(line) as {
+              status?: string;
+              digest?: string;
+              total?: number;
+              completed?: number;
+              error?: string;
+            };
+            if (parsed.error) {
+              writeSseEvent(res, { error: parsed.error });
+              res.end();
+              return;
+            }
+            const total = typeof parsed.total === 'number' ? parsed.total : 0;
+            const completed = typeof parsed.completed === 'number' ? parsed.completed : 0;
+            const percent =
+              total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : null;
+            writeSseEvent(res, {
+              status: parsed.status || 'Descargando...',
+              digest: parsed.digest || '',
+              total,
+              completed,
+              percent,
+            });
+          } catch {
+            // ignore partial line
+          }
+        }
+      }
+
+      writeSseEvent(res, { done: true, model: modelName, status: 'Completado', percent: 100 });
+      res.end();
+    } catch (err) {
+      if (abortController.signal.aborted) {
+        if (!res.writableEnded) {
+          writeSseEvent(res, { cancelled: true, error: 'Descarga cancelada.' });
+          res.end();
+        }
+        return;
+      }
+      writeSseEvent(res, {
+        error:
+          err instanceof Error
+            ? `Error en descarga de Ollama: ${err.message}`
+            : 'Error en descarga de Ollama.',
+      });
+      res.end();
+    }
+  });
+
+  const handleDeleteModel = async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { name?: unknown; baseUrl?: unknown };
+    const modelName =
+      (typeof body.name === 'string' && body.name.trim()) ||
+      (typeof req.query.name === 'string' && req.query.name.trim()) ||
+      '';
+    if (!modelName) {
+      res.status(400).json({ error: 'Falta el nombre del modelo a borrar.' });
+      return;
+    }
+
+    let originRoot = 'http://127.0.0.1:11434';
+    try {
+      originRoot = await resolveOllamaOrigin(
+        typeof body.baseUrl === 'string' ? body.baseUrl : undefined
+      );
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'URL de Ollama inválida.',
+      });
+      return;
+    }
+
+    try {
+      const delRes = await fetch(`${originRoot}/api/delete`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: modelName }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!delRes.ok) {
+        const errText = await delRes.text().catch(() => '');
+        res.status(delRes.status).json({
+          error: `No se pudo borrar "${modelName}" (${delRes.status}): ${errText.slice(0, 200)}`,
+        });
+        return;
+      }
+      res.json({ ok: true, deleted: modelName });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? `Error al conectar con Ollama (${originRoot}): ${err.message}`
+            : 'Error al borrar modelo en Ollama.',
+      });
+    }
+  };
+
+  app.post('/api/models/delete', handleDeleteModel);
+  app.delete('/api/models/delete', handleDeleteModel);
+
+  app.get('/api/chat/models', async (req: Request, res: Response) => {
+    const rawBaseInput =
       (typeof req.query.baseUrl === 'string' && req.query.baseUrl.trim()) ||
       process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
       'http://127.0.0.1:11434';
+    const rawBase = normalizeChatBaseUrl(rawBaseInput);
 
     let validatedBase: URL;
     try {
@@ -2521,49 +3507,74 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const isOpenRouter = isOpenRouterUrl(validatedBase);
     const originRoot = `${validatedBase.protocol}//${validatedBase.host}`;
-    const baseClean = validatedBase.toString().replace(/\/+$/, '');
-    const apiKey = process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+    const baseClean = isOpenRouter
+      ? OPENROUTER_API_BASE_URL
+      : validatedBase.toString().replace(/\/+$/, '');
+    const apiKey = isOpenRouter
+      ? getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim() || ''
+      : process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
     const headers: Record<string, string> = {};
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
     const discovered = new Set<string>();
-
-    // Try Ollama native /api/tags first
-    try {
-      const tagsRes = await fetch(`${originRoot}/api/tags`, {
-        headers,
-        signal: AbortSignal.timeout(4000),
-      });
-      if (tagsRes.ok) {
-        const data = (await tagsRes.json()) as {
-          models?: Array<{ name?: string; model?: string }>;
-        };
-        for (const m of data.models || []) {
-          const name = m.name || m.model;
-          if (name) discovered.add(name);
-        }
-      }
-    } catch {
-      // Ignore if not Ollama
+    if (isOpenRouter) {
+      discovered.add(DEFAULT_OPENROUTER_MODEL);
     }
 
-    // Try OpenAI /v1/models
-    if (discovered.size === 0) {
-      const modelsUrl = baseClean.endsWith('/v1')
-        ? `${baseClean}/models`
-        : `${originRoot}/v1/models`;
+    // Try Ollama native /api/tags first (skip for OpenRouter)
+    if (!isOpenRouter) {
+      try {
+        const tagsRes = await fetch(`${originRoot}/api/tags`, {
+          headers,
+          signal: AbortSignal.timeout(4000),
+        });
+        if (tagsRes.ok) {
+          const data = (await tagsRes.json()) as {
+            models?: Array<{ name?: string; model?: string }>;
+          };
+          for (const m of data.models || []) {
+            const name = m.name || m.model;
+            if (name) discovered.add(name);
+          }
+        }
+      } catch {
+        // Ignore if not Ollama
+      }
+    }
+
+    // Try OpenAI /v1/models (and OpenRouter /api/v1/models)
+    if (isOpenRouter || discovered.size === 0) {
+      const modelsUrl = isOpenRouter
+        ? `${OPENROUTER_API_BASE_URL}/models`
+        : baseClean.endsWith('/v1')
+          ? `${baseClean}/models`
+          : `${originRoot}/v1/models`;
       try {
         const v1Res = await fetch(modelsUrl, {
           headers,
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(6000),
         });
         if (v1Res.ok) {
           const data = (await v1Res.json()) as {
             data?: Array<{ id?: string }>;
           };
-          for (const m of data.data || []) {
-            if (m.id) discovered.add(m.id);
+          const ids = (data.data || [])
+            .map((m) => m.id || '')
+            .filter(Boolean);
+          const filteredIds = isOpenRouter
+            ? ids
+                .filter(
+                  (id) =>
+                    id === DEFAULT_OPENROUTER_MODEL ||
+                    id.endsWith(':free') ||
+                    id.startsWith('google/gemma')
+                )
+                .slice(0, 24)
+            : ids;
+          for (const id of filteredIds) {
+            discovered.add(id);
           }
         }
       } catch {
@@ -2579,6 +3590,42 @@ async function startServer(): Promise<void> {
 
   app.post('/api/chat', async (req: Request, res: Response) => {
     const body = (req.body || {}) as ChatRequestBody;
+    const messages = Array.isArray(body.messages)
+      ? body.messages.filter(
+          (m) =>
+            m &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.content === 'string' &&
+            m.content.trim().length > 0
+        )
+      : [];
+
+    const systemInstruction = buildSystemInstruction(body);
+    const postHistoryNote = buildPostHistoryNote(body);
+    const continueMode = Boolean(body.continueMode);
+
+    await handleCustomChat(
+      res,
+      body,
+      systemInstruction,
+      messages,
+      continueMode,
+      postHistoryNote
+    );
+  });
+
+  // Dedicated OpenRouter endpoint (defaulting to google/gemma-4-31b-it:free)
+  app.post('/api/openrouter/chat', async (req: Request, res: Response) => {
+    const rawBody = (req.body || {}) as ChatRequestBody;
+    const body: ChatRequestBody = {
+      ...rawBody,
+      provider: 'custom',
+      customBaseUrl: OPENROUTER_API_BASE_URL,
+      model:
+        rawBody.model?.trim() ||
+        process.env.OPENROUTER_MODEL?.trim() ||
+        DEFAULT_OPENROUTER_MODEL,
+    };
     const messages = Array.isArray(body.messages)
       ? body.messages.filter(
           (m) =>
@@ -2625,7 +3672,7 @@ async function startServer(): Promise<void> {
     };
 
     const rawText = typeof body.text === 'string' ? body.text : body.input;
-    const text = typeof rawText === 'string' ? rawText.trim() : '';
+    const text = typeof rawText === 'string' ? stripEstadoForDisplay(rawText).trim() : '';
     if (!text) {
       res.status(400).json({ error: 'Se requiere texto para generar la voz.' });
       return;

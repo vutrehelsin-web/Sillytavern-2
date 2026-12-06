@@ -308,11 +308,11 @@ export function CharacterEditorView({
           </div>
         )}
 
-        {/* Tu Usuario (admin) */}
+        {/* Tu Usuario */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <UserCheck className="w-4 h-4 text-amber-400" />
-            <span>01. Tu Usuario en el Chat (siempre enlazado)</span>
+            <span>01. Tu Usuario en el Chat ({userPersona.name || 'Tu perfil'})</span>
           </div>
 
           <div className="flex flex-col sm:flex-row items-start gap-5">
@@ -372,7 +372,7 @@ export function CharacterEditorView({
                     onChange={(e) =>
                       onUpdateUserPersona({ name: e.target.value })
                     }
-                    placeholder="admin"
+                    placeholder="Tu nombre"
                     className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>

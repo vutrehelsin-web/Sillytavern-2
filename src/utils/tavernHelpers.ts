@@ -10,6 +10,7 @@ import type {
   WorldInfo,
 } from '../types/tavern';
 import { apiFetch } from './telegram';
+import { stripEstadoForDisplay } from './roleplayCore';
 
 export function applyTavernMacros(
   text: string,
@@ -62,7 +63,7 @@ export function extractTextForSpeech(
   rawText: string,
   filter: TtsTextFilter
 ): string {
-  const trimmed = rawText.trim();
+  const trimmed = stripEstadoForDisplay(rawText).trim();
   if (!trimmed) return '';
 
   if (filter === 'dialogue_only') {
@@ -474,7 +475,7 @@ export function parseUnifiedWorkspaceJson(rawJson: string): UnifiedWorkspaceBund
     return {
       version: 1,
       usuario: {
-        name: 'admin',
+        name: 'Usuario',
         avatar: '',
         description: 'Usuario principal.',
       },
@@ -489,13 +490,15 @@ export function parseUnifiedWorkspaceJson(rawJson: string): UnifiedWorkspaceBund
     parsed.usuario && typeof parsed.usuario === 'object'
       ? (parsed.usuario as Record<string, unknown>)
       : {};
+  const rawName =
+    typeof rawUsuario.name === 'string' && rawUsuario.name.trim()
+      ? rawUsuario.name.trim()
+      : typeof rawUsuario.nombre === 'string' && rawUsuario.nombre.trim()
+        ? rawUsuario.nombre.trim()
+        : '';
   const usuario: UserPersona = {
     name:
-      typeof rawUsuario.name === 'string' && rawUsuario.name.trim()
-        ? rawUsuario.name.trim()
-        : typeof rawUsuario.nombre === 'string' && rawUsuario.nombre.trim()
-          ? rawUsuario.nombre.trim()
-          : 'admin',
+      rawName && rawName.toLowerCase() !== 'admin' ? rawName : 'Usuario',
     avatar: typeof rawUsuario.avatar === 'string' ? rawUsuario.avatar.trim() : '',
     description:
       typeof rawUsuario.description === 'string'

@@ -24,6 +24,12 @@ import {
   PRESET_VOICES,
 } from '../data/presets';
 import { synthesizeSpeechAudio } from '../utils/tavernHelpers';
+import {
+  DEFAULT_OPENROUTER_MODEL,
+  isOpenRouterEndpoint,
+  normalizeChatBaseUrl,
+  OPENROUTER_API_BASE_URL,
+} from '../utils/roleplayCore';
 import { apiFetch } from '../utils/telegram';
 
 interface SettingsViewProps {
@@ -61,7 +67,7 @@ export function SettingsView({
   const [confirmResetZero, setConfirmResetZero] = useState(false);
 
   const [testPhrase, setTestPhrase] = useState(
-    'Hola admin, esta es una prueba de voz desde nuestro SillyTavern unificado.'
+    'Hola, esta es una prueba de voz desde nuestro panel unificado.'
   );
   const [testingTts, setTestingTts] = useState(false);
   const [testResult, setTestResult] = useState<{
@@ -171,12 +177,12 @@ export function SettingsView({
   };
 
   const handleDetectOllamaModels = async (overrideBaseUrl?: string) => {
-    const base = (
+    const base = normalizeChatBaseUrl(
       overrideBaseUrl?.trim() ||
-      chatConfig.customBaseUrl.trim() ||
-      serverInfo?.defaultCustomBaseUrl ||
-      'http://127.0.0.1:11434'
-    ).replace(/\/v1\/?$/, '');
+        chatConfig.customBaseUrl.trim() ||
+        serverInfo?.defaultCustomBaseUrl ||
+        'http://127.0.0.1:11434'
+    );
     setDetectingModels(true);
     setModelDetectError(null);
     try {
@@ -195,10 +201,11 @@ export function SettingsView({
       setDetectedModels(list);
       if (list.length === 0) {
         setModelDetectError(
-          `Conexión a ${base} sin modelos devueltos. Verifica que Ollama esté encendido y tenga modelos descargados.`
+          `Conexión a ${base} sin modelos devueltos. Verifica el endpoint y las credenciales.`
         );
       } else if (!chatConfig.customModel.trim()) {
         const preferred =
+          list.find((m) => m === DEFAULT_OPENROUTER_MODEL) ||
           list.find((m) => /qwen-uncensored/i.test(m)) ||
           list.find((m) => /qwen|abliterated|albitrared/i.test(m)) ||
           list[0];
@@ -206,7 +213,7 @@ export function SettingsView({
       }
     } catch (err) {
       setModelDetectError(
-        err instanceof Error ? err.message : 'Error consultando Ollama.'
+        err instanceof Error ? err.message : 'Error consultando el proveedor.'
       );
     } finally {
       setDetectingModels(false);
@@ -222,14 +229,29 @@ export function SettingsView({
     void handleDetectOllamaModels(localUrl);
   };
 
+  const handleUseOpenRouterGemma = () => {
+    onChangeChatConfig({
+      provider: 'custom',
+      customBaseUrl: OPENROUTER_API_BASE_URL,
+      customModel: DEFAULT_OPENROUTER_MODEL,
+      openrouterPreset: 'roly-prosa-gema',
+    });
+    setModelDetectError(null);
+    setChatTestResult(null);
+  };
+
+  const usingOpenRouter = isOpenRouterEndpoint(chatConfig.customBaseUrl);
+
   const handleTestChatConnection = async () => {
     setTestingChat(true);
     setChatTestResult(null);
     try {
-      const modelName = chatConfig.customModel.trim() || 'qwen-uncensored';
-      const customBaseUrl =
-        chatConfig.customBaseUrl.trim().replace(/\/v1\/?$/, '') ||
-        'http://127.0.0.1:11434';
+      const customBaseUrl = normalizeChatBaseUrl(chatConfig.customBaseUrl);
+      const modelName =
+        chatConfig.customModel.trim() ||
+        (isOpenRouterEndpoint(customBaseUrl)
+          ? DEFAULT_OPENROUTER_MODEL
+          : 'qwen-uncensored');
       const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -237,10 +259,11 @@ export function SettingsView({
           provider: 'custom',
           model: modelName,
           customBaseUrl,
+          openrouterPreset: chatConfig.openrouterPreset,
           temperature: chatConfig.temperature,
           maxTokens: 120,
           character: { name: activeCharacter.name },
-          userPersona: { name: 'admin' },
+          userPersona: { name: 'Usuario' },
           messages: [{ role: 'user', content: 'Responde solo con: Conexión lista.' }],
         }),
       });
@@ -418,7 +441,7 @@ export function SettingsView({
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800/70 text-slate-200 hover:bg-slate-700 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restaurar Cami + Mundo de Cami + admin</span>
+              <span>Restaurar Cami + Mundo de Cami</span>
             </button>
 
             {!confirmResetZero ? (
@@ -439,7 +462,7 @@ export function SettingsView({
                       setConfirmResetZero(false);
                       setBundleMsg({
                         ok: true,
-                        text: 'Se borró todo. Empezaste limpio desde cero con usuario admin.',
+                        text: 'Se borró todo. Empezaste limpio desde cero con tu perfil de usuario.',
                       });
                     });
                   }}
@@ -781,15 +804,19 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Chat Model Configuration (Direct Ollama, no Gemini) */}
+        {/* Chat Model Configuration (Ollama local u OpenRouter) */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <Cpu className="w-4 h-4 text-amber-400" />
-              <span>Modelo de Chat · Ollama directo</span>
+              <span>
+                {usingOpenRouter
+                  ? 'Modelo de Chat · OpenRouter'
+                  : 'Modelo de Chat · Ollama directo'}
+              </span>
             </div>
             <span className="text-xs font-mono-tabular text-emerald-300">
-              http://127.0.0.1:11434
+              {usingOpenRouter ? OPENROUTER_API_BASE_URL : 'http://127.0.0.1:11434'}
             </span>
           </div>
 
@@ -804,19 +831,34 @@ export function SettingsView({
               </button>
               <button
                 type="button"
+                onClick={handleUseOpenRouterGemma}
+                className="px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+              >
+                Usar OpenRouter ({DEFAULT_OPENROUTER_MODEL})
+              </button>
+              <button
+                type="button"
                 onClick={() => void handleDetectOllamaModels()}
                 disabled={detectingModels}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 disabled:opacity-50 cursor-pointer"
               >
                 {detectingModels && <Loader2 className="w-3 h-3 animate-spin" />}
-                <span>Detectar modelos en Ollama</span>
+                <span>
+                  {usingOpenRouter ? 'Listar modelos OpenRouter' : 'Detectar modelos en Ollama'}
+                </span>
               </button>
             </div>
+
+            {usingOpenRouter && !serverInfo?.hasOpenRouterKey && (
+              <p className="text-xs text-amber-300 bg-amber-950/30 border border-amber-800/50 rounded-lg px-3 py-2">
+                Configura <span className="font-mono-tabular">OPENROUTER_API_KEY</span> en tus Secrets o archivo <span className="font-mono-tabular">.env</span> del servidor para autenticar las peticiones a OpenRouter.
+              </p>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Endpoint directo de Ollama
+                  {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint directo de Ollama'}
                 </label>
                 <input
                   type="url"
@@ -845,11 +887,34 @@ export function SettingsView({
                       customModel: e.target.value,
                     })
                   }
-                  placeholder={serverInfo?.defaultCustomModel || 'qwen-uncensored'}
+                  placeholder={
+                    usingOpenRouter
+                      ? DEFAULT_OPENROUTER_MODEL
+                      : serverInfo?.defaultCustomModel || 'qwen-uncensored'
+                  }
                   className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
                 />
               </div>
             </div>
+
+            {usingOpenRouter && (
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Preset opcional de OpenRouter (si el slug no existe en tu cuenta, se usa el modelo base automáticamente)
+                </label>
+                <input
+                  type="text"
+                  value={chatConfig.openrouterPreset || ''}
+                  onChange={(e) =>
+                    onChangeChatConfig({
+                      openrouterPreset: e.target.value,
+                    })
+                  }
+                  placeholder="roly-prosa-gema"
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            )}
 
             {detectedModels.length > 0 && (
               <div className="space-y-1.5">
@@ -912,7 +977,13 @@ export function SettingsView({
                   ) : (
                     <Play className="w-3.5 h-3.5" />
                   )}
-                  <span>{testingChat ? 'Probando...' : 'Probar conexión con Ollama'}</span>
+                  <span>
+                    {testingChat
+                      ? 'Probando...'
+                      : usingOpenRouter
+                        ? 'Probar conexión con OpenRouter'
+                        : 'Probar conexión con Ollama'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -983,6 +1054,14 @@ export function SettingsView({
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
               <span>OLLAMA: http://127.0.0.1:11434</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <CheckCircle2
+                className={`w-3.5 h-3.5 ${
+                  serverInfo?.hasOpenRouterKey ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>OPENROUTER_API_KEY</span>
             </div>
             <div className="flex items-center gap-2">
               <CheckCircle2

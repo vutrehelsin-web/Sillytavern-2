@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -14,7 +15,6 @@ import {
   Trash2,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import type {
   CharacterCard,
@@ -25,11 +25,13 @@ import type {
   WorldInfo,
 } from '../types/tavern';
 import { Avatar } from './Avatar';
+import { FullscreenImageVisor } from './FullscreenImageVisor';
 import {
   applyTavernMacros,
   parseRoleplaySegments,
   type TtsSynthesisResult,
 } from '../utils/tavernHelpers';
+import { stripEstadoForDisplay } from '../utils/roleplayCore';
 
 interface ChatViewProps {
   character: CharacterCard;
@@ -65,6 +67,9 @@ interface ChatViewProps {
   onStopAudio: () => void;
   onSeekAudio: (time: number) => void;
   onClearAudioError: () => void;
+  visorOpen?: boolean;
+  onOpenAvatarVisor?: () => void;
+  onCloseAvatarVisor?: () => void;
 }
 
 function formatSeconds(sec: number): string {
@@ -99,13 +104,35 @@ export function ChatView({
   onStopAudio,
   onSeekAudio,
   onClearAudioError,
+  visorOpen,
+  onOpenAvatarVisor,
+  onCloseAvatarVisor,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
-  const [showPortraitModal, setShowPortraitModal] = useState(false);
+  const [internalPortraitVisorOpen, setInternalPortraitVisorOpen] = useState(false);
+  const [photoVisorItem, setPhotoVisorItem] = useState<{
+    src: string;
+    title: string;
+    subtitle?: string;
+    tags?: string[];
+  } | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const isPortraitVisorOpen =
+    typeof visorOpen === 'boolean' ? visorOpen : internalPortraitVisorOpen;
+
+  const openPortraitVisor = () => {
+    if (onOpenAvatarVisor) onOpenAvatarVisor();
+    else setInternalPortraitVisorOpen(true);
+  };
+
+  const closePortraitVisor = () => {
+    if (onCloseAvatarVisor) onCloseAvatarVisor();
+    else setInternalPortraitVisorOpen(false);
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -132,24 +159,30 @@ export function ChatView({
     ? audioState.cachedAudio[audioState.activeMessageId]
     : undefined;
 
+  const isSpeakingActiveCharacter = Boolean(audioState.isPlaying && audioState.activeMessageId);
+
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#0d1117]">
-      {/* Character Context Strip */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3.5 border-b border-slate-800/80 bg-[#121821]">
-        <div className="flex items-center gap-4 min-w-0">
+      {/* Character Context Strip with 88px mobile / 128px desktop circular avatar */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 px-3 sm:px-6 py-3 sm:py-4 border-b border-slate-800/80 bg-[#121821]">
+        <div className="flex items-center gap-3.5 sm:gap-5 min-w-0">
           <button
             type="button"
-            onClick={() => setShowPortraitModal(true)}
-            className="group relative shrink-0 rounded-xl overflow-hidden cursor-pointer"
-            title="Ver imagen grande o editar foto de perfil"
+            onClick={openPortraitVisor}
+            className="shrink-0 rounded-full cursor-pointer focus:outline-none"
+            title="Ver imagen en pantalla completa"
+            aria-label={`Ampliar avatar de ${character.name}`}
           >
-            <Avatar src={character.avatar} name={character.name} size="xl" />
-            <span className="absolute inset-x-0 bottom-0 bg-black/65 py-0.5 text-[10px] font-medium text-slate-100 opacity-0 group-hover:opacity-100 transition-opacity text-center">
-              Ampliar / Editar
-            </span>
+            <Avatar
+              src={character.avatar}
+              name={character.name}
+              size="hero"
+              shape="circle"
+              speaking={isSpeakingActiveCharacter}
+            />
           </button>
           <div className="min-w-0">
-            <h1 className="font-display text-lg font-semibold text-slate-100 truncate">
+            <h1 className="font-display text-lg sm:text-xl font-semibold text-slate-100 truncate">
               {character.name}
             </h1>
             <p className="text-xs text-slate-400 truncate flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
@@ -261,10 +294,8 @@ export function ChatView({
           {messages.map((msg, idx) => {
             const isAssistant = msg.role === 'assistant';
             const rawText = msg.swipes[msg.swipeIndex] ?? '';
-            const resolvedText = applyTavernMacros(
-              rawText,
-              character.name,
-              userPersona.name
+            const safeVisibleText = stripEstadoForDisplay(
+              applyTavernMacros(rawText, character.name, userPersona.name)
             );
             const cacheKey = `${msg.id}:${msg.swipeIndex}`;
             const isThisPlaying =
@@ -273,31 +304,34 @@ export function ChatView({
             const isThisLoading = audioState.loadingMessageId === cacheKey;
             const hasCached = Boolean(audioState.cachedAudio[cacheKey]);
             const isLastMessage = idx === messages.length - 1;
+            const isPhotoMessage = msg.type === 'photo' && Boolean(msg.photo);
 
             return (
               <article
                 key={msg.id}
-                className={`group rounded-xl border transition-colors p-5 ${
+                className={`group rounded-xl border transition-colors p-4 sm:p-5 ${
                   isAssistant
                     ? 'bg-[#131922] border-slate-800/90'
                     : 'bg-[#171f2b] border-slate-700/70'
                 }`}
               >
-                <div className="flex items-start gap-4">
+                <div className="flex items-start gap-3 sm:gap-3.5">
                   <button
                     type="button"
                     onClick={() =>
                       isAssistant
-                        ? setShowPortraitModal(true)
+                        ? openPortraitVisor()
                         : onGoToCharacterEdit()
                     }
-                    className="shrink-0 rounded-xl cursor-pointer hover:opacity-90 transition-opacity"
-                    title={isAssistant ? 'Ver o editar foto' : 'Editar foto de usuario'}
+                    className="shrink-0 rounded-full cursor-pointer focus:outline-none"
+                    title={isAssistant ? 'Ver avatar en pantalla completa' : 'Editar foto de usuario'}
                   >
                     <Avatar
                       src={isAssistant ? character.avatar : userPersona.avatar}
                       name={isAssistant ? character.name : userPersona.name}
-                      size="lg"
+                      size="msg"
+                      shape="circle"
+                      speaking={isAssistant && isThisPlaying}
                     />
                   </button>
 
@@ -317,7 +351,18 @@ export function ChatView({
                             minute: '2-digit',
                           })}
                         </span>
-                        {isAssistant && msg.modelUsed && (
+                        {isPhotoMessage && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-600">
+                              ·
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-xs text-amber-300">
+                              <Camera className="w-3 h-3" />
+                              <span>Foto</span>
+                            </span>
+                          </>
+                        )}
+                        {isAssistant && !isPhotoMessage && msg.modelUsed && (
                           <>
                             <span aria-hidden="true" className="text-slate-600">
                               ·
@@ -329,7 +374,7 @@ export function ChatView({
                         )}
                       </div>
 
-                      {isAssistant && msg.swipes.length > 1 && (
+                      {isAssistant && !isPhotoMessage && msg.swipes.length > 1 && (
                         <div className="flex items-center gap-1 font-mono-tabular text-xs text-slate-400 shrink-0">
                           <button
                             type="button"
@@ -358,8 +403,63 @@ export function ChatView({
                       )}
                     </div>
 
-                    {/* Message Body or Inline Editor */}
-                    {editingId === msg.id ? (
+                    {/* Photo Message (Block 5) vs Text Message */}
+                    {isPhotoMessage && msg.photo ? (
+                      <div className="space-y-2.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPhotoVisorItem({
+                              src: msg.photo!.url,
+                              title: `${character.name} · Foto`,
+                              subtitle: msg.photo!.caption || undefined,
+                              tags: msg.photo!.tags,
+                            })
+                          }
+                          className="block w-full max-w-[260px] sm:max-w-[300px] aspect-[3/4] rounded-xl overflow-hidden border border-slate-700/80 bg-[#0d1117] cursor-pointer"
+                          title="Abrir foto en pantalla completa"
+                        >
+                          <img
+                            src={msg.photo.url}
+                            alt={msg.photo.caption || `Foto de ${character.name}`}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover block"
+                          />
+                        </button>
+                        {msg.photo.caption && (
+                          <p className="text-sm text-slate-200 max-w-[52ch]">
+                            {applyTavernMacros(
+                              msg.photo.caption,
+                              character.name,
+                              userPersona.name
+                            )}
+                          </p>
+                        )}
+                        {msg.photo.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 text-[11px] font-mono-tabular text-slate-400">
+                            {msg.photo.tags.map((t) => (
+                              <span
+                                key={t}
+                                className="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/60"
+                              >
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-end pt-1">
+                          <button
+                            type="button"
+                            onClick={() => onDeleteMessage(msg.id)}
+                            disabled={isGenerating}
+                            className="p-1.5 text-slate-400 hover:text-red-300 rounded hover:bg-slate-800/80 transition-colors disabled:opacity-40 cursor-pointer"
+                            aria-label="Borrar foto"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : editingId === msg.id ? (
                       <div className="space-y-3">
                         <textarea
                           value={editDraft}
@@ -389,8 +489,8 @@ export function ChatView({
                       </div>
                     ) : (
                       <div className="text-[15px] leading-[1.7] text-slate-200 whitespace-pre-wrap break-words max-w-[68ch]">
-                        {resolvedText ? (
-                          parseRoleplaySegments(resolvedText).map((seg, segIdx) => {
+                        {safeVisibleText ? (
+                          parseRoleplaySegments(safeVisibleText).map((seg, segIdx) => {
                             if (seg.type === 'action') {
                               return (
                                 <em
@@ -422,7 +522,7 @@ export function ChatView({
                     )}
 
                     {/* Message Action Bar */}
-                    {editingId !== msg.id && resolvedText && (
+                    {!isPhotoMessage && editingId !== msg.id && safeVisibleText && (
                       <div className="mt-3.5 pt-2.5 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5">
                           {isAssistant && (
@@ -432,7 +532,7 @@ export function ChatView({
                                 if (isThisActive) {
                                   onTogglePauseAudio();
                                 } else {
-                                  onPlayMessageAudio(cacheKey, resolvedText);
+                                  onPlayMessageAudio(cacheKey, safeVisibleText);
                                 }
                               }}
                               disabled={isThisLoading}
@@ -494,7 +594,7 @@ export function ChatView({
                             type="button"
                             onClick={() => {
                               setEditingId(msg.id);
-                              setEditDraft(rawText);
+                              setEditDraft(stripEstadoForDisplay(rawText));
                             }}
                             className="p-1.5 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800/80 transition-colors cursor-pointer"
                             aria-label="Editar mensaje"
@@ -644,55 +744,28 @@ export function ChatView({
         </div>
       </div>
 
-      {showPortraitModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowPortraitModal(false)}
-        >
-          <div
-            className="relative max-w-sm w-full rounded-2xl border border-slate-700/80 bg-[#131922] p-5 flex flex-col items-center gap-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => setShowPortraitModal(false)}
-              className="absolute top-3 right-3 p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
-              aria-label="Cerrar vista"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
-            <Avatar
-              src={character.avatar}
-              name={character.name}
-              size="2xl"
-              className="!w-64 !h-64 sm:!w-72 sm:!h-72 text-5xl"
-            />
-
-            <div className="text-center">
-              <div className="font-display text-lg font-semibold text-slate-100">
-                {character.name}
-              </div>
-              {linkedWorld && (
-                <div className="text-xs text-slate-400 mt-0.5">
-                  {linkedWorld.name}
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowPortraitModal(false);
-                onGoToCharacterEdit();
-              }}
-              className="w-full px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
-            >
-              Cambiar foto de perfil
-            </button>
-          </div>
-        </div>
+      {/* Fullscreen Avatar Visor (controlled if passed from App, or local fallback) */}
+      {!onOpenAvatarVisor && (
+        <FullscreenImageVisor
+          isOpen={isPortraitVisorOpen}
+          onClose={closePortraitVisor}
+          src={character.avatar}
+          title={character.name}
+          subtitle={linkedWorld ? linkedWorld.name : undefined}
+          actionLabel="Cambiar foto de perfil"
+          onAction={onGoToCharacterEdit}
+        />
       )}
+
+      {/* Fullscreen Visor for Photo Messages */}
+      <FullscreenImageVisor
+        isOpen={Boolean(photoVisorItem)}
+        onClose={() => setPhotoVisorItem(null)}
+        src={photoVisorItem?.src}
+        title={photoVisorItem?.title || character.name}
+        subtitle={photoVisorItem?.subtitle}
+        tags={photoVisorItem?.tags}
+      />
     </div>
   );
 }

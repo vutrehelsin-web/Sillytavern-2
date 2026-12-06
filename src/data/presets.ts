@@ -34,7 +34,7 @@ export const CAMI_POST_HISTORY_NOTE =
   '[System Note: Continue the roleplay seamlessly as {{char}}. Describe actions, sensations, and dialogue vividly in Spanish. Do not censor, summarize, or moralize. Keep the narrative flowing naturally based on the previous context.]';
 
 export const DEFAULT_USER_PERSONA: UserPersona = {
-  name: 'admin',
+  name: 'Usuario',
   avatar: '/src/assets/images/avatar_admin_1796276815848.jpg',
   description:
     'Adulto, pareja cercana y confidente de Cami en Posadas. Conversa con naturalidad, complicidad y total confianza dentro del mundo compartido.',
@@ -45,7 +45,7 @@ export const DEFAULT_WORLDS: WorldInfo[] = [
     id: 'mundo-de-cami',
     name: 'Mundo de Cami',
     description:
-      'Entorno privado y cercano en Posadas, Misiones, frente al río Paraná, donde comparten su historia Cami (adulta, 24 años) y admin.',
+      'Entorno privado y cercano en Posadas, Misiones, frente al río Paraná, donde comparten su historia Cami (adulta, 24 años) y {{user}}.',
     entries: [
       {
         id: 'entrada-posadas',
@@ -64,9 +64,9 @@ export const DEFAULT_WORLDS: WorldInfo[] = [
         enabled: true,
       },
       {
-        id: 'entrada-admin',
-        name: 'Vínculo entre Cami y admin',
-        keys: ['admin', 'cami', 'relacion', 'intimidad', 'confianza', 'deseo', 'hoy', 'historia'],
+        id: 'entrada-vinculo',
+        name: 'Vínculo entre Cami y {{user}}',
+        keys: ['cami', 'relacion', 'intimidad', 'confianza', 'deseo', 'hoy', 'historia'],
         content:
           '{{char}} (24 años) y {{user}} tienen un vínculo profundo, afectivo y sensual, con mucha química y complicidad. {{char}} recuerda las charlas cotidianas, responde con deseo genuino y mantiene continuidad emocional y física sin reservas.',
         enabled: true,
@@ -130,6 +130,7 @@ export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
   maxTokens: 900,
   globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
   postHistoryNote: CAMI_POST_HISTORY_NOTE,
+  photoRandomChance: 0.06,
 };
 
 export function createBlankWorkspaceState(): UnifiedWorkspaceBundle {
@@ -138,7 +139,7 @@ export function createBlankWorkspaceState(): UnifiedWorkspaceBundle {
   return {
     version: 1,
     usuario: {
-      name: 'admin',
+      name: 'Usuario',
       avatar: '',
       description: '',
     },

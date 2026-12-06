@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Menu, Plus, Search, X } from 'lucide-react';
+import { Menu, Plus, Search, Settings, X } from 'lucide-react';
 import type {
   CharacterCard,
   ChatMessage,
   ChatModelConfig,
   ChatSession,
+  SceneState,
   ServerConfigInfo,
   TtsConfig,
   UnifiedWorkspaceBundle,
   UserPersona,
+  UserProfile,
   WavVoiceAsset,
   WorldInfo,
 } from './types/tavern';
@@ -27,6 +29,8 @@ import { ChatView } from './components/ChatView';
 import { CharacterEditorView } from './components/CharacterEditorView';
 import { LorebookView } from './components/LorebookView';
 import { SettingsView } from './components/SettingsView';
+import { ConfigMenuModal, type ConfigTabId } from './components/ConfigMenuModal';
+import { FullscreenImageVisor } from './components/FullscreenImageVisor';
 import {
   applyTavernMacros,
   buildUnifiedBundle,
@@ -34,6 +38,29 @@ import {
   synthesizeSpeechAudio,
   type TtsSynthesisResult,
 } from './utils/tavernHelpers';
+import {
+  createDefaultStudioConfig,
+  migrateStudioConfig,
+  resolveStopSequenceForRuntime,
+  type OllamaStudioConfig,
+} from './utils/ollamaConfigSchema';
+import {
+  advanceSceneStateAfterTurn,
+  analyzeUserMessageHeuristically,
+  createDefaultSceneState,
+  createDefaultUserProfile,
+  DEFAULT_PHOTO_RANDOM_CHANCE,
+  evaluatePhotoTrigger,
+  extractLearningsFromUserMessage,
+  getCharacterAddressName,
+  getUserUiName,
+  migrateSceneState,
+  migrateUserProfile,
+  normalizeChatBaseUrl,
+  parseEstadoBlock,
+  serializeChatMessageForModel,
+  stripEstadoForDisplay,
+} from './utils/roleplayCore';
 import { apiFetch, initTelegramMiniApp } from './utils/telegram';
 
 type ActiveTab = 'chat' | 'characters' | 'worlds' | 'settings';
@@ -44,6 +71,8 @@ const STORAGE_KEYS = {
   worlds: 'stv_v2_worlds',
   sessions: 'stv_v2_sessions',
   userPersona: 'stv_v2_persona',
+  userProfile: 'stv_v2_user_profile',
+  sceneStates: 'stv_v2_scene_states',
   ttsConfig: 'stv_v2_tts_config',
   chatConfig: 'stv_v2_chat_config',
 };
@@ -85,21 +114,36 @@ export default function App() {
   const [worlds, setWorlds] = useState<WorldInfo[]>(() =>
     readStored(STORAGE_KEYS.worlds, DEFAULT_WORLDS)
   );
-  const [userPersona, setUserPersona] = useState<UserPersona>(() =>
-    readStored(STORAGE_KEYS.userPersona, DEFAULT_USER_PERSONA)
+  const [userPersona, setUserPersona] = useState<UserPersona>(() => {
+    const stored = readStored(STORAGE_KEYS.userPersona, DEFAULT_USER_PERSONA);
+    const cleanName =
+      stored.name?.trim() && stored.name.trim().toLowerCase() !== 'admin'
+        ? stored.name.trim()
+        : 'Usuario';
+    return { ...stored, name: cleanName };
+  });
+  const [userProfile, setUserProfile] = useState<UserProfile>(() =>
+    migrateUserProfile(readStored(STORAGE_KEYS.userProfile, createDefaultUserProfile()))
+  );
+  const [sceneStates, setSceneStates] = useState<Record<string, SceneState>>(() =>
+    readStored(STORAGE_KEYS.sceneStates, {})
   );
   const [ttsConfig, setTtsConfig] = useState<TtsConfig>(() =>
     readStored(STORAGE_KEYS.ttsConfig, DEFAULT_TTS_CONFIG)
   );
   const [chatConfig, setChatConfig] = useState<ChatModelConfig>(() => {
     const stored = readStored(STORAGE_KEYS.chatConfig, DEFAULT_CHAT_CONFIG);
-    const cleanBase = (stored.customBaseUrl || '').trim().replace(/\/v1\/?$/, '');
+    const cleanBase = normalizeChatBaseUrl(stored.customBaseUrl || '');
     return {
       ...DEFAULT_CHAT_CONFIG,
       ...stored,
       provider: 'custom',
       customBaseUrl: cleanBase || 'http://127.0.0.1:11434',
       customModel: (stored.customModel || '').trim() || 'qwen-uncensored',
+      photoRandomChance:
+        typeof stored.photoRandomChance === 'number'
+          ? stored.photoRandomChance
+          : DEFAULT_PHOTO_RANDOM_CHANCE,
     };
   });
   const [sessions, setSessions] = useState<Record<string, ChatSession>>(() =>
@@ -107,6 +151,12 @@ export default function App() {
   );
   const [wavVoices, setWavVoices] = useState<WavVoiceAsset[]>([]);
   const [serverInfo, setServerInfo] = useState<ServerConfigInfo | null>(null);
+  const [studioConfig, setStudioConfig] = useState<OllamaStudioConfig>(() =>
+    createDefaultStudioConfig(chatConfig.customModel, characters)
+  );
+  const [configMenuOpen, setConfigMenuOpen] = useState(false);
+  const [configMenuTab, setConfigMenuTab] = useState<ConfigTabId>('models');
+  const [avatarVisorOpen, setAvatarVisorOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [serverHydrated, setServerHydrated] = useState(false);
@@ -140,16 +190,42 @@ export default function App() {
     [worlds, activeCharacter.worldId]
   );
 
+  const effectiveUiUserName = useMemo(
+    () => getUserUiName(userProfile, userPersona.name),
+    [userProfile, userPersona.name]
+  );
+
+  const effectiveAddressUserName = useMemo(
+    () => getCharacterAddressName(userProfile, userPersona.name),
+    [userProfile, userPersona.name]
+  );
+
+  const effectiveUserPersona = useMemo<UserPersona>(
+    () => ({
+      ...userPersona,
+      name: effectiveUiUserName,
+    }),
+    [userPersona, effectiveUiUserName]
+  );
+
+  const activeSceneState = useMemo<SceneState>(
+    () =>
+      sceneStates[activeCharacter.id]
+        ? migrateSceneState(sceneStates[activeCharacter.id], activeCharacter)
+        : createDefaultSceneState(activeCharacter),
+    [sceneStates, activeCharacter]
+  );
+
   const unifiedBundle = useMemo(
     () =>
       buildUnifiedBundle({
-        usuario: userPersona,
+        usuario: effectiveUserPersona,
         mundos: worlds,
         personajes: characters,
         chats: sessions,
         personajeActivoId: activeCharacter.id,
       }),
-    [userPersona, worlds, characters, sessions, activeCharacter.id]
+    [effectiveUserPersona, worlds, characters, sessions, activeCharacter.id]
   );
 
   const unifiedJsonPreview = useMemo(
@@ -171,7 +247,11 @@ export default function App() {
   }, []);
 
   const applyBundleState = useCallback((bundle: UnifiedWorkspaceBundle) => {
-    setUserPersona(bundle.usuario);
+    const cleanName =
+      bundle.usuario.name?.trim() && bundle.usuario.name.trim().toLowerCase() !== 'admin'
+        ? bundle.usuario.name.trim()
+        : 'Usuario';
+    setUserPersona({ ...bundle.usuario, name: cleanName });
     setWorlds(bundle.mundos);
     setCharacters(bundle.personajes);
     setSessions(bundle.chats);
@@ -198,6 +278,14 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.userPersona, JSON.stringify(userPersona));
   }, [userPersona]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.userProfile, JSON.stringify(userProfile));
+  }, [userProfile]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.sceneStates, JSON.stringify(sceneStates));
+  }, [sceneStates]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.ttsConfig, JSON.stringify(ttsConfig));
@@ -269,6 +357,20 @@ export default function App() {
           const savedTts = settingsData?.settings?.ttsConfig;
           const savedChat = settingsData?.settings?.chatConfig;
 
+          let hydratedStudio: OllamaStudioConfig | null = null;
+          if (configData) {
+            const fallbackModel =
+              (savedChat?.customModel || '').trim() ||
+              configData.defaultCustomModel ||
+              'qwen-uncensored';
+            hydratedStudio = migrateStudioConfig(
+              configData.studioConfig ?? configData,
+              fallbackModel,
+              characters
+            );
+            setStudioConfig(hydratedStudio);
+          }
+
           if (savedTts) {
             setTtsConfig((prev) => ({
               ...prev,
@@ -290,7 +392,40 @@ export default function App() {
             }));
           }
 
-          if (savedChat) {
+          if (hydratedStudio && configData?.studioConfig) {
+            const activeParams = hydratedStudio.models[hydratedStudio.active_model];
+            const activePrompt = hydratedStudio.prompts[activeCharId];
+            setChatConfig((prev) => {
+              const rawUrl = (
+                savedChat?.customBaseUrl ||
+                prev.customBaseUrl ||
+                configData?.defaultCustomBaseUrl ||
+                'http://127.0.0.1:11434'
+              ).trim();
+              const cleanUrl = normalizeChatBaseUrl(rawUrl);
+              return {
+                ...prev,
+                ...savedChat,
+                provider: 'custom',
+                customBaseUrl: cleanUrl,
+                customModel:
+                  hydratedStudio?.active_model ||
+                  (savedChat?.customModel || '').trim() ||
+                  prev.customModel ||
+                  'qwen-uncensored',
+                temperature: activeParams?.temperature ?? savedChat?.temperature ?? prev.temperature,
+                maxTokens: activeParams?.max_tokens ?? savedChat?.maxTokens ?? prev.maxTokens,
+                globalSystemPrompt:
+                  activePrompt?.system_prompt ??
+                  savedChat?.globalSystemPrompt ??
+                  prev.globalSystemPrompt,
+                postHistoryNote:
+                  activePrompt?.post_history_instructions ??
+                  savedChat?.postHistoryNote ??
+                  prev.postHistoryNote,
+              };
+            });
+          } else if (savedChat) {
             setChatConfig((prev) => {
               const rawUrl = (
                 savedChat.customBaseUrl ||
@@ -298,7 +433,7 @@ export default function App() {
                 configData?.defaultCustomBaseUrl ||
                 'http://127.0.0.1:11434'
               ).trim();
-              const cleanUrl = rawUrl.replace(/\/v1\/?$/, '') || 'http://127.0.0.1:11434';
+              const cleanUrl = normalizeChatBaseUrl(rawUrl);
               return {
                 ...prev,
                 ...savedChat,
@@ -315,10 +450,11 @@ export default function App() {
             setChatConfig((prev) => ({
               ...prev,
               provider: 'custom',
-              customBaseUrl:
-                (prev.customBaseUrl || configData.defaultCustomBaseUrl || 'http://127.0.0.1:11434')
-                  .trim()
-                  .replace(/\/v1\/?$/, '') || 'http://127.0.0.1:11434',
+              customBaseUrl: normalizeChatBaseUrl(
+                prev.customBaseUrl ||
+                  configData.defaultCustomBaseUrl ||
+                  'http://127.0.0.1:11434'
+              ),
               customModel:
                 prev.customModel || configData.defaultCustomModel || 'qwen-uncensored',
             }));
@@ -328,6 +464,33 @@ export default function App() {
       .finally(() => {
         setSettingsHydrated(true);
       });
+
+    apiFetch('/api/profile')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { profile?: unknown } | null) => {
+        if (data?.profile) {
+          const migrated = migrateUserProfile(data.profile);
+          setUserProfile(migrated);
+          const uiName = getUserUiName(migrated);
+          if (uiName !== 'Usuario') {
+            setUserPersona((prev) => ({ ...prev, name: uiName }));
+          }
+        }
+      })
+      .catch(() => {});
+
+    apiFetch('/api/scene-state')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { scenes?: Record<string, unknown> } | null) => {
+        if (data?.scenes && typeof data.scenes === 'object') {
+          const nextMap: Record<string, SceneState> = {};
+          for (const [cid, val] of Object.entries(data.scenes)) {
+            nextMap[cid] = migrateSceneState(val, { id: cid });
+          }
+          setSceneStates(nextMap);
+        }
+      })
+      .catch(() => {});
 
     apiFetch('/api/workspace')
       .then((res) => (res.ok ? res.json() : null))
@@ -358,12 +521,14 @@ export default function App() {
         ...prev,
         [activeCharacter.id]: {
           characterId: activeCharacter.id,
-          messages: [buildInitialGreeting(activeCharacter, userPersona.name)],
+          messages: [
+            buildInitialGreeting(activeCharacter, effectiveAddressUserName),
+          ],
           updatedAt: Date.now(),
         },
       }));
     }
-  }, [activeCharacter, sessions, userPersona.name]);
+  }, [activeCharacter, sessions, effectiveAddressUserName]);
 
   // Attach HTMLAudioElement listeners once
   useEffect(() => {
@@ -501,6 +666,43 @@ export default function App() {
     });
   };
 
+  const handleSaveUserProfile = useCallback(async (nextProfile: UserProfile) => {
+    const normalized = migrateUserProfile(nextProfile);
+    const res = await apiFetch('/api/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(normalized),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      profile?: UserProfile;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `No se pudo guardar el perfil (${res.status}).`);
+    }
+    const saved = migrateUserProfile(data.profile ?? normalized);
+    setUserProfile(saved);
+    const nextUiName = getUserUiName(saved);
+    setUserPersona((prev) => ({ ...prev, name: nextUiName }));
+  }, []);
+
+  const handleSaveSceneState = useCallback(async (nextScene: SceneState) => {
+    const migrated = migrateSceneState(nextScene, { id: nextScene.characterId });
+    setSceneStates((prev) => ({
+      ...prev,
+      [migrated.characterId]: migrated,
+    }));
+    await apiFetch('/api/scene-state', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        characterId: migrated.characterId,
+        scene: migrated,
+      }),
+    }).catch(() => {});
+  }, []);
+
   const runCompletionStream = async (params: {
     char: CharacterCard;
     historyForPrompt: ChatMessage[];
@@ -523,23 +725,41 @@ export default function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    const currentScene = sceneStates[char.id]
+      ? migrateSceneState(sceneStates[char.id], char)
+      : createDefaultSceneState(char);
+
     const charWorld = worlds.find((w) => w.id === char.worldId);
     const contextWindow = historyForPrompt
       .slice(-chatConfig.contextDepth)
       .map((m) => ({
         role: m.role,
         content: applyTavernMacros(
-          m.swipes[m.swipeIndex] ?? '',
+          serializeChatMessageForModel(m, char.name),
           char.name,
-          userPersona.name
+          effectiveAddressUserName
         ),
       }))
       .filter((m) => m.content.trim().length > 0);
 
-    const modelName = chatConfig.customModel.trim() || 'qwen-uncensored';
-    const customBaseUrl =
-      chatConfig.customBaseUrl.trim().replace(/\/v1\/?$/, '') ||
-      'http://127.0.0.1:11434';
+    const lastUserMessage =
+      [...historyForPrompt].reverse().find((m) => m.role === 'user')?.swipes[
+        [...historyForPrompt].reverse().find((m) => m.role === 'user')?.swipeIndex ?? 0
+      ] ?? '';
+
+    const modelName =
+      studioConfig.active_model.trim() ||
+      chatConfig.customModel.trim() ||
+      'qwen-uncensored';
+    const modelParams = studioConfig.models[modelName];
+    const charPrompt = studioConfig.prompts[char.id];
+    const resolvedStops = (modelParams?.stop_sequences ?? [])
+      .map((s) =>
+        resolveStopSequenceForRuntime(s, char.name, effectiveAddressUserName)
+      )
+      .filter((s) => s.length > 0);
+
+    const customBaseUrl = normalizeChatBaseUrl(chatConfig.customBaseUrl);
 
     let accumulated = '';
 
@@ -552,10 +772,23 @@ export default function App() {
           provider: 'custom',
           model: modelName,
           customBaseUrl,
-          temperature: chatConfig.temperature,
-          maxTokens: chatConfig.maxTokens,
-          globalSystemPrompt: chatConfig.globalSystemPrompt,
-          postHistoryNote: chatConfig.postHistoryNote ?? CAMI_POST_HISTORY_NOTE,
+          openrouterPreset: chatConfig.openrouterPreset,
+          temperature: modelParams?.temperature ?? chatConfig.temperature,
+          maxTokens: modelParams?.max_tokens ?? chatConfig.maxTokens,
+          top_p: modelParams?.top_p,
+          top_k: modelParams?.top_k,
+          min_p: modelParams?.min_p,
+          repeat_penalty: modelParams?.repeat_penalty,
+          repeat_last_n: modelParams?.repeat_last_n,
+          num_ctx: modelParams?.num_ctx,
+          seed: modelParams?.seed,
+          stop: resolvedStops.length > 0 ? resolvedStops : undefined,
+          globalSystemPrompt:
+            charPrompt?.system_prompt ?? chatConfig.globalSystemPrompt,
+          postHistoryNote:
+            charPrompt?.post_history_instructions ??
+            chatConfig.postHistoryNote ??
+            CAMI_POST_HISTORY_NOTE,
           continueMode: Boolean(continueMode),
           character: {
             name: char.name,
@@ -566,9 +799,11 @@ export default function App() {
             systemPrompt: char.systemPrompt,
           },
           userPersona: {
-            name: userPersona.name,
+            name: effectiveAddressUserName,
             description: userPersona.description,
           },
+          userProfile,
+          sceneState: currentScene,
           worldName: charWorld?.name || '',
           worldDescription: charWorld?.description || '',
           worldInfo: charWorld?.entries || [],
@@ -622,11 +857,12 @@ export default function App() {
             }
             if (parsed.token) {
               accumulated += parsed.token;
+              const visibleStreamText = stripEstadoForDisplay(accumulated);
               updateSessionMessages(char.id, (prev) =>
                 prev.map((m) => {
                   if (m.id !== targetMsgId) return m;
                   const nextSwipes = [...m.swipes];
-                  nextSwipes[swipeIndex] = accumulated;
+                  nextSwipes[swipeIndex] = visibleStreamText;
                   return {
                     ...m,
                     swipes: nextSwipes,
@@ -644,16 +880,109 @@ export default function App() {
         }
       }
 
-      if (!accumulated.trim()) {
-        throw new Error('El modelo no devolvió texto.');
+      const parsedEstado = parseEstadoBlock(accumulated);
+      const cleanFinalText =
+        parsedEstado.cleanText || stripEstadoForDisplay(accumulated).trim();
+
+      if (!cleanFinalText) {
+        throw new Error('El modelo no devolvió texto visible.');
       }
 
-      if (ttsConfig.autoPlay && accumulated.trim()) {
+      // Save strictly the cleaned text without <estado> into chat history
+      updateSessionMessages(char.id, (prev) =>
+        prev.map((m) => {
+          if (m.id !== targetMsgId) return m;
+          const nextSwipes = [...m.swipes];
+          nextSwipes[swipeIndex] = cleanFinalText;
+          return { ...m, swipes: nextSwipes, swipeIndex };
+        })
+      );
+
+      // Block 3: Update persistent emotional scene state with heuristic fallback & 3-turn decay
+      const heuristicResult = analyzeUserMessageHeuristically(
+        lastUserMessage,
+        currentScene.emotional
+      );
+      const triggerEval = evaluatePhotoTrigger({
+        userMessage: lastUserMessage,
+        assistantReply: cleanFinalText,
+        sceneState: currentScene,
+        randomChance:
+          chatConfig.photoRandomChance ?? DEFAULT_PHOTO_RANDOM_CHANCE,
+      });
+
+      const nextScene = advanceSceneStateAfterTurn({
+        prevState: currentScene,
+        userText: lastUserMessage,
+        parsedModelReading: parsedEstado.valid ? parsedEstado.reading : undefined,
+        heuristicResult,
+        sentPhotoThisTurn: false,
+        detectedPlace: triggerEval.signals.place,
+        detectedClothing: triggerEval.signals.clothing,
+        detectedMilestone: triggerEval.signals.milestone,
+      });
+      void handleSaveSceneState(nextScene);
+
+      // Block 2: Auto-extract non-conflicting user learnings (cap 20)
+      if (lastUserMessage.trim()) {
+        const nextLearnings = extractLearningsFromUserMessage(
+          lastUserMessage,
+          userProfile
+        );
+        if (nextLearnings.length !== userProfile.aprendizajes.length) {
+          void handleSaveUserProfile({
+            ...userProfile,
+            aprendizajes: nextLearnings,
+          }).catch(() => {});
+        }
+      }
+
+      // Block 3 + TTS: speak strictly cleanFinalText (never <estado>)
+      if (ttsConfig.autoPlay && cleanFinalText) {
         const cacheKey = `${targetMsgId}:${swipeIndex}`;
-        void handlePlayMessageAudio(cacheKey, accumulated, char);
+        void handlePlayMessageAudio(cacheKey, cleanFinalText, char);
+      }
+
+      // Block 5: Trigger photo independently when cooldown allows (8 turns minimum)
+      if (triggerEval.shouldTrigger && triggerEval.trigger) {
+        const photoTrigger = triggerEval.trigger;
+        void apiFetch('/api/photos/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            character: char,
+            sceneState: nextScene,
+            trigger: photoTrigger,
+          }),
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then(
+            (data: { ok?: boolean; skipped?: boolean; photo?: ChatMessage['photo'] } | null) => {
+              if (!data?.ok || !data.photo) return;
+              const photoData = data.photo;
+              const photoMsg: ChatMessage = {
+                id: `msg-photo-${Date.now().toString(36)}`,
+                role: 'assistant',
+                type: 'photo',
+                photo: photoData,
+                swipes: [photoData.caption || ''],
+                swipeIndex: 0,
+                timestamp: Date.now(),
+              };
+              updateSessionMessages(char.id, (prev) => [...prev, photoMsg]);
+              void handleSaveSceneState({
+                ...nextScene,
+                hasSentPhotoBefore: true,
+                turnsSinceLastPhoto: 0,
+              });
+            }
+          )
+          .catch(() => {
+            // Photo generation failed cleanly without breaking chat flow
+          });
       }
     } catch (err) {
-      if (!accumulated.trim()) {
+      if (!stripEstadoForDisplay(accumulated).trim()) {
         // Remove empty placeholder/swipe so failed turns never jam the chat thread
         updateSessionMessages(char.id, (prev) => {
           if (isNewPlaceholder) {
@@ -808,7 +1137,9 @@ export default function App() {
       ...prev,
       [activeCharacter.id]: {
         characterId: activeCharacter.id,
-        messages: [buildInitialGreeting(activeCharacter, userPersona.name)],
+        messages: [
+          buildInitialGreeting(activeCharacter, effectiveAddressUserName),
+        ],
         updatedAt: Date.now(),
       },
     }));
@@ -889,9 +1220,7 @@ export default function App() {
     setChatConfig((prev) => ({
       ...prev,
       provider: 'custom',
-      customBaseUrl:
-        prev.customBaseUrl.trim().replace(/\/v1\/?$/, '') ||
-        'http://127.0.0.1:11434',
+      customBaseUrl: normalizeChatBaseUrl(prev.customBaseUrl),
       customModel: prev.customModel.trim() || 'qwen-uncensored',
       temperature: 0.85,
       maxTokens: 900,
@@ -908,6 +1237,51 @@ export default function App() {
     });
     setActiveTab('chat');
   };
+
+  const handleSaveStudioConfig = useCallback(
+    async (next: OllamaStudioConfig) => {
+      const res = await apiFetch('/api/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        fieldErrors?: Record<string, string>;
+        studioConfig?: unknown;
+      };
+      if (!res.ok) {
+        const firstFieldErr = data.fieldErrors
+          ? Object.values(data.fieldErrors)[0]
+          : undefined;
+        throw new Error(
+          firstFieldErr ||
+            data.error ||
+            `No se pudo guardar la configuración (${res.status})`
+        );
+      }
+      const saved = migrateStudioConfig(
+        data.studioConfig ?? next,
+        next.active_model,
+        characters
+      );
+      setStudioConfig(saved);
+      const activeParams = saved.models[saved.active_model];
+      const activeCharPrompt = saved.prompts[activeCharacter.id];
+      setChatConfig((prev) => ({
+        ...prev,
+        provider: 'custom',
+        customModel: saved.active_model || prev.customModel,
+        temperature: activeParams?.temperature ?? prev.temperature,
+        maxTokens: activeParams?.max_tokens ?? prev.maxTokens,
+        globalSystemPrompt:
+          activeCharPrompt?.system_prompt ?? prev.globalSystemPrompt,
+        postHistoryNote:
+          activeCharPrompt?.post_history_instructions ?? prev.postHistoryNote,
+      }));
+    },
+    [activeCharacter.id, characters]
+  );
 
   const filteredCharacters = useMemo(() => {
     const q = charSearch.trim().toLowerCase();
@@ -971,7 +1345,37 @@ export default function App() {
           })}
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAvatarVisorOpen(true)}
+            className="inline-flex items-center gap-2 pr-2 py-0.5 rounded-full hover:bg-slate-800/70 transition-colors cursor-pointer shrink-0"
+            title={`Ver foto de ${activeCharacter.name}`}
+            aria-label={`Ver avatar de ${activeCharacter.name}`}
+          >
+            <Avatar
+              src={activeCharacter.avatar}
+              name={activeCharacter.name}
+              size="header"
+              speaking={isPlaying}
+            />
+            <span className="hidden xl:inline text-xs font-medium text-slate-200 max-w-[96px] truncate">
+              {activeCharacter.name}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setConfigMenuTab('models');
+              setConfigMenuOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-amber-500/60 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            aria-label="Menú de configuración"
+            title="Menú de configuración (Tu perfil, Modelos, Parámetros, System Prompt, Presets, Stop Strings)"
+          >
+            <Settings className="w-4 h-4" />
+            <span className="hidden md:inline">Configurar</span>
+          </button>
           <button
             type="button"
             onClick={handleCreateCharacter}
@@ -1047,24 +1451,25 @@ export default function App() {
           </div>
 
           <div className="p-3.5 border-t border-slate-800/80 flex items-center gap-3">
-            <Avatar src={userPersona.avatar} name={userPersona.name} size="md" />
+            <Avatar src={userPersona.avatar} name={effectiveUiUserName} size="md" />
             <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold text-slate-200 truncate">
-                {userPersona.name}
+                {effectiveUiUserName}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                Usuario activo
+                Tu perfil activo
               </div>
             </div>
             <button
               type="button"
               onClick={() => {
-                setActiveTab('characters');
+                setConfigMenuTab('profile');
+                setConfigMenuOpen(true);
                 setSidebarOpen(false);
               }}
               className="text-xs text-amber-400 hover:text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Editar
+              Tu perfil
             </button>
           </div>
         </aside>
@@ -1108,7 +1513,7 @@ export default function App() {
             <ChatView
               character={activeCharacter}
               linkedWorld={linkedWorld}
-              userPersona={userPersona}
+              userPersona={effectiveUserPersona}
               messages={currentMessages}
               chatConfig={chatConfig}
               ttsConfig={ttsConfig}
@@ -1126,6 +1531,9 @@ export default function App() {
               }
               onGoToCharacterEdit={() => setActiveTab('characters')}
               onOpenChatSettings={() => setActiveTab('settings')}
+              visorOpen={avatarVisorOpen}
+              onOpenAvatarVisor={() => setAvatarVisorOpen(true)}
+              onCloseAvatarVisor={() => setAvatarVisorOpen(false)}
               audioState={{
                 activeMessageId,
                 loadingMessageId,
@@ -1155,7 +1563,7 @@ export default function App() {
               charactersCount={characters.length}
               worlds={worlds}
               wavVoices={wavVoices}
-              userPersona={userPersona}
+              userPersona={effectiveUserPersona}
               onUpdateCharacter={(patch) =>
                 setCharacters((prev) =>
                   prev.map((c) =>
@@ -1168,14 +1576,20 @@ export default function App() {
               onDeleteCharacter={handleDeleteCharacter}
               onCreateQuickWorld={handleCreateQuickWorld}
               onRefreshWavVoices={refreshWavVoices}
-              onUpdateUserPersona={(patch) =>
-                setUserPersona((prev) => ({ ...prev, ...patch }))
-              }
+              onUpdateUserPersona={(patch) => {
+                setUserPersona((prev) => ({ ...prev, ...patch }));
+                if (typeof patch.name === 'string') {
+                  void handleSaveUserProfile({
+                    ...userProfile,
+                    nombre: patch.name.trim(),
+                  }).catch(() => {});
+                }
+              }}
               onTestCharacterVoice={(char) => {
                 setActiveTab('chat');
                 void handlePlayMessageAudio(
                   `test-${char.id}-${Date.now()}`,
-                  `Hola ${userPersona.name}, esta es mi voz en ${linkedWorld?.name || 'nuestro mundo'}.`,
+                  `Hola ${effectiveAddressUserName}, esta es mi voz en ${linkedWorld?.name || 'nuestro mundo'}.`,
                   char
                 );
               }}
@@ -1211,6 +1625,44 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <ConfigMenuModal
+        isOpen={configMenuOpen}
+        initialTab={configMenuTab}
+        onClose={() => setConfigMenuOpen(false)}
+        savedConfig={studioConfig}
+        onSaveConfig={handleSaveStudioConfig}
+        ollamaBaseUrl={chatConfig.customBaseUrl}
+        characters={characters}
+        activeCharacter={activeCharacter}
+        worlds={worlds}
+        userPersona={effectiveUserPersona}
+        userProfile={userProfile}
+        onSaveUserProfile={handleSaveUserProfile}
+        sceneState={activeSceneState}
+        onSaveSceneState={handleSaveSceneState}
+        photoRandomChance={
+          chatConfig.photoRandomChance ?? DEFAULT_PHOTO_RANDOM_CHANCE
+        }
+        onChangePhotoRandomChance={(val) =>
+          setChatConfig((prev) => ({ ...prev, photoRandomChance: val }))
+        }
+        sessions={sessions}
+        contextDepth={chatConfig.contextDepth}
+      />
+
+      <FullscreenImageVisor
+        isOpen={avatarVisorOpen}
+        onClose={() => setAvatarVisorOpen(false)}
+        src={activeCharacter.avatar}
+        title={activeCharacter.name}
+        subtitle={linkedWorld ? linkedWorld.name : activeCharacter.tagline}
+        actionLabel="Cambiar foto de perfil"
+        onAction={() => {
+          setAvatarVisorOpen(false);
+          setActiveTab('characters');
+        }}
+      />
     </div>
   );
 }
