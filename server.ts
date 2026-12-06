@@ -1689,7 +1689,8 @@ async function handleCustomChat(
   systemInstruction: string,
   messages: IncomingMessage[],
   continueMode: boolean,
-  postHistoryNote = ''
+  postHistoryNote = '',
+  requestOrigin = ''
 ): Promise<void> {
   const rawBaseInput =
     body.customBaseUrl?.trim() ||
@@ -1788,9 +1789,11 @@ async function handleCustomChat(
     headers.Authorization = `Bearer ${apiKey}`;
   }
   if (isOpenRouter) {
-    const referer = process.env.APP_URL?.trim();
+    const referer = process.env.APP_URL?.trim() || requestOrigin.trim();
     headers['HTTP-Referer'] =
-      referer && /^https?:\/\//i.test(referer) ? referer : 'http://127.0.0.1:3000';
+      referer && /^https?:\/\//i.test(referer)
+        ? referer
+        : `http://127.0.0.1:${PORT}`;
     headers['X-Title'] = 'SillyTavern Studio';
   }
 
@@ -1852,6 +1855,23 @@ async function handleCustomChat(
       body: JSON.stringify(buildRequestPayload(true)),
     });
 
+    const extractUpstreamErrMsg = (raw: string): string => {
+      try {
+        const j = JSON.parse(raw) as {
+          error?: string | { message?: string };
+          message?: string;
+        };
+        if (typeof j.error === 'string' && j.error.trim()) return j.error.trim();
+        if (j.error && typeof j.error === 'object' && j.error.message) {
+          return j.error.message.trim();
+        }
+        if (typeof j.message === 'string' && j.message.trim()) return j.message.trim();
+      } catch {
+        // Fallback to raw text
+      }
+      return raw.slice(0, 300);
+    };
+
     if (!upstream.ok && isOpenRouter && openRouterTarget.preset) {
       const errPreview = await upstream.text();
       const lowerErr = errPreview.toLowerCase();
@@ -1867,7 +1887,7 @@ async function handleCustomChat(
         });
       } else {
         res.status(upstream.status).json({
-          error: `OpenRouter (${modelName}) devolvió ${upstream.status}: ${errPreview.slice(0, 300)}`,
+          error: `OpenRouter (${modelName}) devolvió ${upstream.status}: ${extractUpstreamErrMsg(errPreview)}`,
         });
         return;
       }
@@ -1876,7 +1896,7 @@ async function handleCustomChat(
     if (!upstream.ok) {
       const errText = await upstream.text();
       res.status(upstream.status).json({
-        error: `El servidor de chat (${modelName}) devolvió ${upstream.status}: ${errText.slice(0, 300)}`,
+        error: `El servidor de chat (${modelName}) devolvió ${upstream.status}: ${extractUpstreamErrMsg(errText)}`,
       });
       return;
     }
@@ -1936,10 +1956,14 @@ async function handleCustomChat(
             }>;
             message?: { content?: string };
             response?: string;
-            error?: string;
+            error?: string | { message?: string; code?: number | string };
           };
           if (parsed.error) {
-            writeSseEvent(res, { error: parsed.error });
+            const errMsg =
+              typeof parsed.error === 'string'
+                ? parsed.error
+                : parsed.error.message || JSON.stringify(parsed.error);
+            writeSseEvent(res, { error: errMsg });
             res.end();
             return;
           }
@@ -3588,6 +3612,18 @@ async function startServer(): Promise<void> {
     });
   });
 
+  const resolveReqOrigin = (req: Request): string => {
+    const headerOrigin =
+      typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (/^https?:\/\//i.test(headerOrigin)) return headerOrigin;
+    const host = req.get('host');
+    if (host) {
+      const proto = req.protocol || 'http';
+      return `${proto}://${host}`;
+    }
+    return `http://127.0.0.1:${PORT}`;
+  };
+
   app.post('/api/chat', async (req: Request, res: Response) => {
     const body = (req.body || {}) as ChatRequestBody;
     const messages = Array.isArray(body.messages)
@@ -3610,7 +3646,8 @@ async function startServer(): Promise<void> {
       systemInstruction,
       messages,
       continueMode,
-      postHistoryNote
+      postHistoryNote,
+      resolveReqOrigin(req)
     );
   });
 
@@ -3646,7 +3683,8 @@ async function startServer(): Promise<void> {
       systemInstruction,
       messages,
       continueMode,
-      postHistoryNote
+      postHistoryNote,
+      resolveReqOrigin(req)
     );
   });
 
