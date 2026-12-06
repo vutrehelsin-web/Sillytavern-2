@@ -172,6 +172,9 @@ export interface ServerConfigInfo {
   defaultChatProvider?: ChatProvider;
   defaultCustomBaseUrl: string;
   defaultCustomModel: string;
+  activePort?: number;
+  buildMode?: 'production' | 'development';
+  buildTag?: string;
   lanUrls?: string[];
   studioConfig?: unknown;
 }

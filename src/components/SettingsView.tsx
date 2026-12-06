@@ -1012,7 +1012,7 @@ export function SettingsView({
                   onChangeChatConfig({
                     provider: 'custom',
                     customBaseUrl:
-                      chatConfig.customBaseUrl.trim().replace(/\/v1\/?$/, '') ||
+                      normalizeChatBaseUrl(chatConfig.customBaseUrl) ||
                       'http://127.0.0.1:11434',
                     temperature: 0.85,
                     maxTokens: 900,
@@ -1079,6 +1079,15 @@ export function SettingsView({
               />
               <span>CHATTERBOX_URL</span>
             </div>
+            {serverInfo?.activePort && (
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  PUERTO: {serverInfo.activePort} · {serverInfo.buildMode || 'production'} ·{' '}
+                  {serverInfo.buildTag || 'broadcast-v2'}
+                </span>
+              </div>
+            )}
           </div>
         </section>
       </div>

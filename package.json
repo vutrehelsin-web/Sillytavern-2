@@ -13,7 +13,9 @@
     "sillytavern": "vite build && node server.ts --port=8010 --prod --open",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "vps:inspect": "bash scripts/vps-port-8010-sync.sh --inspect",
+    "vps:sync": "bash scripts/vps-port-8010-sync.sh --apply"
   },
   "dependencies": {
     "@elevenlabs/elevenlabs-js": "^2.81.0",
