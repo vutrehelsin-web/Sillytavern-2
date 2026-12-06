@@ -1300,9 +1300,12 @@ export default function App() {
     { id: 'settings', label: 'Archivo Único y TTS' },
   ];
 
+  const isChatBroadcastMode = activeTab === 'chat';
+
   return (
-    <div className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-[#0d1117] text-slate-100 overflow-hidden">
-      {/* 3-Zone Top Bar */}
+    <div className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-[#0a0a0c] text-[#f2f2f2] overflow-hidden">
+      {/* 3-Zone Top Bar (hidden in broadcast chat mode; Capa 2 takes over cleanly) */}
+      {!isChatBroadcastMode && (
       <header className="shrink-0 h-14 flex items-center justify-between gap-2 md:gap-8 px-2.5 sm:px-5 border-b border-slate-800/90 bg-[#11161f]">
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button
@@ -1387,10 +1390,12 @@ export default function App() {
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Workspace */}
       <div className="flex-1 flex min-h-0 relative">
-        {/* Character Sidebar */}
+        {/* Character Sidebar (hidden in broadcast chat mode; accessible from Capa 2 menu) */}
+        {!isChatBroadcastMode && (
         <aside
           className={`${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
@@ -1473,9 +1478,10 @@ export default function App() {
             </button>
           </div>
         </aside>
+        )}
 
         {/* Mobile sidebar backdrop */}
-        {sidebarOpen && (
+        {!isChatBroadcastMode && sidebarOpen && (
           <div
             className="fixed inset-0 top-14 bg-black/60 z-20 lg:hidden"
             onClick={() => setSidebarOpen(false)}
@@ -1484,40 +1490,18 @@ export default function App() {
 
         {/* Active Viewport */}
         <main className="flex-1 min-w-0 flex flex-col min-h-0">
-          {chatError && activeTab === 'chat' && (
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 bg-red-950/50 border-b border-red-800/60 text-xs text-red-200">
-              <p className="min-w-0 flex-1">
-                <span className="font-semibold text-red-300">Error de chat: </span>
-                {chatError}
-              </p>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('settings')}
-                  className="px-2.5 py-1 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Configurar Ollama
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChatError(null)}
-                  className="px-2.5 py-1 rounded border border-red-700/70 text-red-200 hover:bg-red-900/40 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Cerrar
-                </button>
-              </div>
-            </div>
-          )}
-
           {activeTab === 'chat' && (
             <ChatView
               character={activeCharacter}
+              characters={characters}
               linkedWorld={linkedWorld}
               userPersona={effectiveUserPersona}
               messages={currentMessages}
               chatConfig={chatConfig}
               ttsConfig={ttsConfig}
               isGenerating={isGenerating}
+              chatError={chatError}
+              onClearChatError={() => setChatError(null)}
               onSendMessage={(text) => void handleSendMessage(text)}
               onContinue={() => void handleContinue()}
               onStopGeneration={() => abortControllerRef.current?.abort()}
@@ -1529,6 +1513,13 @@ export default function App() {
               onToggleAutoPlay={() =>
                 setTtsConfig((prev) => ({ ...prev, autoPlay: !prev.autoPlay }))
               }
+              onSelectCharacter={(id) => setActiveCharId(id)}
+              onCreateCharacter={handleCreateCharacter}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+              onOpenConfigModal={(tab) => {
+                setConfigMenuTab(tab);
+                setConfigMenuOpen(true);
+              }}
               onGoToCharacterEdit={() => setActiveTab('characters')}
               onOpenChatSettings={() => setActiveTab('settings')}
               visorOpen={avatarVisorOpen}

@@ -12,8 +12,8 @@
   body,
   #root {
     height: 100%;
-    background-color: #0d1117;
-    color: #e6edf3;
+    background-color: #0a0a0c;
+    color: #f2f2f2;
     font-family: var(--font-sans);
     overscroll-behavior-y: contain;
     -webkit-font-smoothing: antialiased;
@@ -34,10 +34,48 @@
   }
 }
 
-/* Subtle custom scrollbars matching dark slate studio */
+@keyframes kenBurnsDrift {
+  0% {
+    transform: scale(1) translate3d(0%, 0%, 0);
+  }
+  50% {
+    transform: scale(1.09) translate3d(-1.5%, -1.2%, 0);
+  }
+  100% {
+    transform: scale(1.05) translate3d(1.2%, -0.6%, 0);
+  }
+}
+
+@keyframes typingDotPulse {
+  0%, 80%, 100% {
+    opacity: 0.25;
+    transform: translateY(0px) scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.05);
+  }
+}
+
+.animate-ken-burns {
+  animation: kenBurnsDrift 40s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.animate-typing-dot {
+  animation: typingDotPulse 1.3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ken-burns {
+    animation: none;
+  }
+}
+
+/* Subtle custom scrollbars matching dark broadcast frame */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -45,10 +83,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.18);
+  background: rgba(242, 242, 242, 0.2);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.34);
+  background: rgba(245, 158, 11, 0.45);
 }
