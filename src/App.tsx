@@ -49,11 +49,13 @@ import {
   analyzeUserMessageHeuristically,
   createDefaultSceneState,
   createDefaultUserProfile,
+  DEFAULT_OPENROUTER_MODEL,
   DEFAULT_PHOTO_RANDOM_CHANCE,
   evaluatePhotoTrigger,
   extractLearningsFromUserMessage,
   getCharacterAddressName,
   getUserUiName,
+  isOpenRouterEndpoint,
   migrateSceneState,
   migrateUserProfile,
   normalizeChatBaseUrl,
@@ -403,16 +405,22 @@ export default function App() {
                 'http://127.0.0.1:11434'
               ).trim();
               const cleanUrl = normalizeChatBaseUrl(rawUrl);
+              const savedModel = (savedChat?.customModel || '').trim();
+              const studioModel = (hydratedStudio?.active_model || '').trim();
+              const isOR = isOpenRouterEndpoint(cleanUrl);
+              const resolvedModel = isOR
+                ? savedModel && savedModel !== 'qwen-uncensored'
+                  ? savedModel
+                  : DEFAULT_OPENROUTER_MODEL
+                : savedModel && savedModel !== 'qwen-uncensored'
+                  ? savedModel
+                  : studioModel || prev.customModel || 'qwen-uncensored';
               return {
                 ...prev,
                 ...savedChat,
                 provider: 'custom',
                 customBaseUrl: cleanUrl,
-                customModel:
-                  hydratedStudio?.active_model ||
-                  (savedChat?.customModel || '').trim() ||
-                  prev.customModel ||
-                  'qwen-uncensored',
+                customModel: resolvedModel,
                 temperature: activeParams?.temperature ?? savedChat?.temperature ?? prev.temperature,
                 maxTokens: activeParams?.max_tokens ?? savedChat?.maxTokens ?? prev.maxTokens,
                 globalSystemPrompt:
@@ -747,19 +755,23 @@ export default function App() {
         [...historyForPrompt].reverse().find((m) => m.role === 'user')?.swipeIndex ?? 0
       ] ?? '';
 
-    const modelName =
-      studioConfig.active_model.trim() ||
-      chatConfig.customModel.trim() ||
-      'qwen-uncensored';
-    const modelParams = studioConfig.models[modelName];
+    const customBaseUrl = normalizeChatBaseUrl(chatConfig.customBaseUrl);
+    const isOR = isOpenRouterEndpoint(customBaseUrl);
+    const rawChatModel = chatConfig.customModel.trim();
+    const rawStudioModel = studioConfig.active_model.trim();
+    const modelName = isOR
+      ? rawChatModel && rawChatModel !== 'qwen-uncensored'
+        ? rawChatModel
+        : DEFAULT_OPENROUTER_MODEL
+      : rawChatModel || rawStudioModel || 'qwen-uncensored';
+    const modelParams =
+      studioConfig.models[modelName] ?? studioConfig.models[rawStudioModel];
     const charPrompt = studioConfig.prompts[char.id];
     const resolvedStops = (modelParams?.stop_sequences ?? [])
       .map((s) =>
         resolveStopSequenceForRuntime(s, char.name, effectiveAddressUserName)
       )
       .filter((s) => s.length > 0);
-
-    const customBaseUrl = normalizeChatBaseUrl(chatConfig.customBaseUrl);
 
     let accumulated = '';
 
@@ -1605,9 +1617,17 @@ export default function App() {
               onChangeTtsConfig={(patch) =>
                 setTtsConfig((prev) => ({ ...prev, ...patch }))
               }
-              onChangeChatConfig={(patch) =>
-                setChatConfig((prev) => ({ ...prev, ...patch }))
-              }
+              onChangeChatConfig={(patch) => {
+                setChatConfig((prev) => ({ ...prev, ...patch }));
+                const nextModel = patch.customModel?.trim();
+                const nextUrl = patch.customBaseUrl ?? chatConfig.customBaseUrl;
+                if (nextModel && !isOpenRouterEndpoint(nextUrl)) {
+                  setStudioConfig((prev) => ({
+                    ...prev,
+                    active_model: nextModel,
+                  }));
+                }
+              }}
               onExportUnifiedJson={handleExportUnifiedJson}
               onImportUnifiedJson={handleImportJsonBundleOrCard}
               onResetFromZero={handleResetFromZero}

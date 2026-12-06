@@ -203,13 +203,21 @@ export function SettingsView({
         setModelDetectError(
           `Conexión a ${base} sin modelos devueltos. Verifica el endpoint y las credenciales.`
         );
-      } else if (!chatConfig.customModel.trim()) {
-        const preferred =
-          list.find((m) => m === DEFAULT_OPENROUTER_MODEL) ||
-          list.find((m) => /qwen-uncensored/i.test(m)) ||
-          list.find((m) => /qwen|abliterated|albitrared/i.test(m)) ||
-          list[0];
-        onChangeChatConfig({ customModel: preferred });
+      } else {
+        const current = chatConfig.customModel.trim();
+        const isOR = isOpenRouterEndpoint(base);
+        const currentValidForTarget = isOR
+          ? current.includes('/') && current !== 'qwen-uncensored'
+          : list.includes(current);
+
+        if (!current || !currentValidForTarget) {
+          const preferred =
+            (isOR
+              ? list.find((m) => m === DEFAULT_OPENROUTER_MODEL)
+              : list.find((m) => /llama3\.2|qwen2\.5|qwen-uncensored/i.test(m))) ||
+            list[0];
+          onChangeChatConfig({ provider: 'custom', customModel: preferred });
+        }
       }
     } catch (err) {
       setModelDetectError(
@@ -222,9 +230,14 @@ export function SettingsView({
 
   const handleUseLocalOllama = () => {
     const localUrl = 'http://127.0.0.1:11434';
+    const currentLooksRemote =
+      chatConfig.customModel.includes('/') ||
+      chatConfig.customModel.includes(':free') ||
+      chatConfig.customModel.trim() === 'qwen-uncensored';
     onChangeChatConfig({
       provider: 'custom',
       customBaseUrl: localUrl,
+      ...(currentLooksRemote ? { customModel: '' } : {}),
     });
     void handleDetectOllamaModels(localUrl);
   };
@@ -849,9 +862,25 @@ export function SettingsView({
               </button>
             </div>
 
-            {usingOpenRouter && !serverInfo?.hasOpenRouterKey && (
-              <p className="text-xs text-amber-300 bg-amber-950/30 border border-amber-800/50 rounded-lg px-3 py-2">
-                Configura <span className="font-mono-tabular">OPENROUTER_API_KEY</span> en tus Secrets o archivo <span className="font-mono-tabular">.env</span> del servidor para autenticar las peticiones a OpenRouter.
+            {usingOpenRouter && (
+              <p
+                className={`text-xs rounded-lg px-3 py-2 border ${
+                  serverInfo?.hasOpenRouterKey
+                    ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
+                    : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
+                }`}
+              >
+                {serverInfo?.hasOpenRouterKey ? (
+                  <>
+                    <span className="font-mono-tabular font-semibold">OPENROUTER_API_KEY</span>{' '}
+                    vinculada en el servidor. Listo para probar conexión o chatear.
+                  </>
+                ) : (
+                  <>
+                    Falta <span className="font-mono-tabular">OPENROUTER_API_KEY</span> en el archivo{' '}
+                    <span className="font-mono-tabular">.env</span> del servidor para autenticar OpenRouter.
+                  </>
+                )}
               </p>
             )}
 

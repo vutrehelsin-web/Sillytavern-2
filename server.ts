@@ -143,7 +143,12 @@ function getElevenLabsApiKey(): string {
 }
 
 function getOpenRouterApiKey(): string {
-  const cleaned = (process.env.OPENROUTER_API_KEY || '')
+  const raw =
+    process.env.OPENROUTER_API_KEY ||
+    process.env.OPENROUTER_KEY ||
+    process.env.OPEN_ROUTER_API_KEY ||
+    '';
+  const cleaned = raw
     .trim()
     .replace(/^['"]|['"]$/g, '')
     .replace(/^Bearer\s+/i, '')
@@ -1741,11 +1746,13 @@ async function handleCustomChat(
 
   const openRouterTarget = isOpenRouter
     ? parseOpenRouterModelInput(
-        requestedModel,
+        requestedModel === 'qwen-uncensored'
+          ? process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL
+          : requestedModel,
         body.openrouterPreset ?? process.env.OPENROUTER_PRESET
       )
     : { model: requestedModel };
-  const modelName = openRouterTarget.model;
+  let modelName = openRouterTarget.model;
 
   // Credential boundary: OPENROUTER_API_KEY is sent ONLY to verified openrouter.ai hosts.
   const apiKey = isOpenRouter
@@ -1875,18 +1882,50 @@ async function handleCustomChat(
       return raw.slice(0, 300);
     };
 
+    const buildPayloadForModel = (overrideModel: string, includePreset: boolean) =>
+      isNativeOllamaChat
+        ? {
+            model: overrideModel,
+            messages: openAiMessages,
+            stream: true,
+            options: {
+              temperature,
+              top_p: topP,
+              top_k: topK,
+              min_p: minP,
+              repeat_penalty: repeatPenalty,
+              repeat_last_n: repeatLastN,
+              num_ctx: numCtx,
+              num_predict: maxTokens,
+              ...(seed >= 0 ? { seed } : {}),
+              ...(stopList.length > 0 ? { stop: stopList } : {}),
+            },
+          }
+        : {
+            model: overrideModel,
+            messages: openAiMessages,
+            temperature,
+            top_p: topP,
+            max_tokens: maxTokens,
+            ...(stopList.length > 0 ? { stop: stopList } : {}),
+            ...(isOpenRouter && includePreset && openRouterTarget.preset
+              ? { preset: openRouterTarget.preset }
+              : {}),
+            stream: true,
+          };
+
     if (!upstream.ok && isOpenRouter && openRouterTarget.preset) {
       const errPreview = await upstream.text();
-      const lowerErr = errPreview.toLowerCase();
       if (
         upstream.status === 404 ||
-        (upstream.status === 400 && lowerErr.includes('preset'))
+        upstream.status === 400 ||
+        upstream.status === 422
       ) {
-        // Fallback cleanly to the base model if the user hasn't created that preset on OpenRouter
+        // Fallback cleanly to the base model if the preset slug does not exist on OpenRouter
         upstream = await fetch(targetUrl, {
           method: 'POST',
           headers,
-          body: JSON.stringify(buildRequestPayload(false)),
+          body: JSON.stringify(buildPayloadForModel(modelName, false)),
         });
       } else {
         res.status(upstream.status).json({
@@ -1896,10 +1935,69 @@ async function handleCustomChat(
       }
     }
 
+    // If local Ollama returns 404 (e.g., stale deleted model like qwen-uncensored), inspect /api/tags and retry with installed model
+    if (!upstream.ok && upstream.status === 404 && !isOpenRouter) {
+      const errText404 = await upstream.text().catch(() => '');
+      const originRoot = `${validatedBase.protocol}//${validatedBase.host}`;
+      try {
+        const tagsResp = await fetch(`${originRoot}/api/tags`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (tagsResp.ok) {
+          const tagsJson = (await tagsResp.json()) as {
+            models?: Array<{ name?: string; model?: string }>;
+          };
+          const installed = (tagsJson.models || [])
+            .map((m) => (m.name || m.model || '').trim())
+            .filter(Boolean);
+          const reqLower = modelName.toLowerCase();
+          const fallbackModel =
+            installed.find((m) => m.toLowerCase() === reqLower) ||
+            installed.find((m) =>
+              m.toLowerCase().startsWith(reqLower.split(':')[0])
+            ) ||
+            (reqLower === 'qwen-uncensored' || installed.length === 1
+              ? installed[0]
+              : undefined);
+
+          if (fallbackModel) {
+            modelName = fallbackModel;
+            upstream = await fetch(targetUrl, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(buildPayloadForModel(fallbackModel, false)),
+            });
+          } else if (installed.length > 0) {
+            res.status(404).json({
+              error: `El modelo "${modelName}" no está descargado en Ollama (404). Modelos instalados: ${installed.join(', ')}.`,
+            });
+            return;
+          } else {
+            res.status(404).json({
+              error: `El modelo "${modelName}" devolvió 404 y Ollama no tiene modelos descargados en ${originRoot}.`,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall through with original 404 message
+      }
+      if (!upstream.ok && upstream.status === 404) {
+        res.status(404).json({
+          error: `El servidor de chat (${modelName}) devolvió 404: ${extractUpstreamErrMsg(errText404)}`,
+        });
+        return;
+      }
+    }
+
     if (!upstream.ok) {
       const errText = await upstream.text();
+      const extraHint =
+        isOpenRouter && (upstream.status === 401 || upstream.status === 403)
+          ? ' Verifica que OPENROUTER_API_KEY en el archivo .env de la VPS sea válida y tenga saldo/acceso.'
+          : '';
       res.status(upstream.status).json({
-        error: `El servidor de chat (${modelName}) devolvió ${upstream.status}: ${extractUpstreamErrMsg(errText)}`,
+        error: `El servidor de chat (${modelName}) devolvió ${upstream.status}: ${extractUpstreamErrMsg(errText)}${extraHint}`,
       });
       return;
     }
@@ -3283,18 +3381,91 @@ async function startServer(): Promise<void> {
   };
 
   app.get('/api/models', async (req: Request, res: Response) => {
-    let originRoot = 'http://127.0.0.1:11434';
+    const rawBaseInput =
+      (typeof req.query.baseUrl === 'string' && req.query.baseUrl.trim()) ||
+      process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
+      'http://127.0.0.1:11434';
+    const rawBase = normalizeChatBaseUrl(rawBaseInput);
+
+    let validatedBase: URL;
     try {
-      originRoot = await resolveOllamaOrigin(
-        typeof req.query.baseUrl === 'string' ? req.query.baseUrl : undefined
+      validatedBase = await validateExternalUrl(
+        rawBase,
+        process.env.CUSTOM_CHAT_BASE_URL
       );
     } catch (err) {
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'URL de Ollama inválida.',
+        error: err instanceof Error ? err.message : 'URL inválida.',
         models: [],
       });
       return;
     }
+
+    if (isOpenRouterUrl(validatedBase)) {
+      const openRouterKey =
+        getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+      const headers: Record<string, string> = {};
+      if (openRouterKey) {
+        headers.Authorization = `Bearer ${openRouterKey}`;
+      }
+      const list: Array<{
+        name: string;
+        model: string;
+        sizeBytes: number;
+        sizeGb: number;
+        quantization: string;
+        parameterSize: string;
+        family: string;
+        modifiedAt: string;
+      }> = [
+        {
+          name: DEFAULT_OPENROUTER_MODEL,
+          model: DEFAULT_OPENROUTER_MODEL,
+          sizeBytes: 0,
+          sizeGb: 0,
+          quantization: 'cloud',
+          parameterSize: '31B',
+          family: 'openrouter',
+          modifiedAt: '',
+        },
+      ];
+      try {
+        const orRes = await fetch(`${OPENROUTER_API_BASE_URL}/models`, {
+          headers,
+          signal: AbortSignal.timeout(8000),
+        });
+        if (orRes.ok) {
+          const data = (await orRes.json()) as {
+            data?: Array<{ id?: string }>;
+          };
+          const seen = new Set<string>([DEFAULT_OPENROUTER_MODEL]);
+          for (const item of data.data || []) {
+            const id = (item.id || '').trim();
+            if (!id || seen.has(id)) continue;
+            if (id.endsWith(':free') || id.startsWith('google/gemma')) {
+              seen.add(id);
+              list.push({
+                name: id,
+                model: id,
+                sizeBytes: 0,
+                sizeGb: 0,
+                quantization: 'cloud',
+                parameterSize: id.endsWith(':free') ? 'free' : 'cloud',
+                family: 'openrouter',
+                modifiedAt: '',
+              });
+            }
+            if (list.length >= 25) break;
+          }
+        }
+      } catch {
+        // Keep DEFAULT_OPENROUTER_MODEL fallback
+      }
+      res.json({ baseUrl: OPENROUTER_API_BASE_URL, models: list });
+      return;
+    }
+
+    const originRoot = `${validatedBase.protocol}//${validatedBase.host}`;
 
     try {
       const tagsRes = await fetch(`${originRoot}/api/tags`, {

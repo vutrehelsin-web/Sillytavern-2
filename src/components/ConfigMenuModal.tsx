@@ -57,7 +57,9 @@ import {
 } from '../utils/ollamaConfigSchema';
 import { applyTavernMacros } from '../utils/tavernHelpers';
 import {
+  DEFAULT_OPENROUTER_MODEL,
   getCharacterAddressName,
+  isOpenRouterEndpoint,
   normalizeChatBaseUrl,
 } from '../utils/roleplayCore';
 import { apiFetch } from '../utils/telegram';
@@ -652,8 +654,13 @@ export function ConfigMenuModal({
     try {
       const charName = targetChar.name.trim() || 'Personaje';
       const userName = getCharacterAddressName(userProfile, userPersona.name);
-      const modelToUse =
-        draft.active_model.trim() || selectedModel || 'qwen-uncensored';
+      const isOR = isOpenRouterEndpoint(ollamaBaseUrl || '');
+      const rawDraftModel = draft.active_model.trim() || selectedModel;
+      const modelToUse = isOR
+        ? rawDraftModel && rawDraftModel !== 'qwen-uncensored' && rawDraftModel.includes('/')
+          ? rawDraftModel
+          : DEFAULT_OPENROUTER_MODEL
+        : rawDraftModel || 'qwen-uncensored';
       const modelParams = ensureModelBlock(modelToUse, draft);
       const stops = modelParams.stop_sequences
         .map((s) => resolveStopSequenceForRuntime(s, charName, userName))

@@ -347,7 +347,7 @@ chmod 600 "$TGT_REAL/.env" || true
 echo "4/5 Instalando dependencias y compilando producción en ${TGT_REAL}..."
 (
   cd "$TGT_REAL"
-  npm install
+  npm install || npm install --legacy-peer-deps
   npm run build
 )
 
