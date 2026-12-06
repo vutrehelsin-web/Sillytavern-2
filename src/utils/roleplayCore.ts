@@ -437,17 +437,28 @@ export function stripEstadoForDisplay(rawText: string): string {
   text = text.replace(/<\s*estado\b[^>]*>[\s\S]*?<\/\s*estado\s*>/gi, '');
 
   // During streaming, if the text starts with whitespace + `<` matching prefix of `<estado>`
-  // and hasn't closed `</estado>` yet, hold back showing the incomplete header tag.
+  // and hasn't closed `</estado>` yet, hold back showing only while it looks like metadata lines.
   const trimmedStart = text.trimStart();
   if (/^<\s*e(?:s(?:t(?:a(?:d(?:o)?)?)?)?)?$/i.test(trimmedStart)) {
     return '';
   }
   if (/^<\s*estado\b/i.test(trimmedStart)) {
+    // If the model forgot </estado> and already started writing dialogue after metadata lines, salvage it
+    const afterMeta = trimmedStart.replace(
+      /^<\s*estado\b[^>]*>(?:\s*(?:lee|energia|adaptacion|intensidad|nombra)\s*:[^\n]*\n?)*/i,
+      ''
+    );
+    if (afterMeta !== trimmedStart && afterMeta.trim().length > 0 && /\n\s*\n|["*]/.test(trimmedStart)) {
+      return afterMeta.replace(/^\s*\n+/, '').trimStart();
+    }
     return '';
   }
 
-  // Also strip trailing unclosed `<estado...` fragments if malformed
-  text = text.replace(/<\s*estado\b[\s\S]*$/gi, '');
+  // Strip trailing unclosed `<estado...` fragments only if followed exclusively by metadata lines
+  text = text.replace(
+    /<\s*estado\b[^>]*>(?:\s*(?:lee|energia|adaptacion|intensidad|nombra)\s*:[^\n]*\n?)*$/gi,
+    ''
+  );
 
   return text.replace(/^\s*\n+/, '').trimStart();
 }

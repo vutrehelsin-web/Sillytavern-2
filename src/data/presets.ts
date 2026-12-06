@@ -114,7 +114,7 @@ export const DEFAULT_TTS_CONFIG: TtsConfig = {
   engineMode: 'chatterbox',
   endpointUrl: 'https://tts-delivery.onrender.com',
   fallbackToGemini: true,
-  autoPlay: false,
+  autoPlay: true,
   textFilter: 'strip_asterisks',
   defaultVoiceId: 'camila-ar',
   responseFormat: 'wav',

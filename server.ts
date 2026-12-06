@@ -1048,9 +1048,10 @@ async function synthesizeChatterboxSpeech(params: {
               break;
             }
           }
-          if (elRes) {
+          if (elRes && elRes.ok) {
             return await parseVozSurClip(elRes, `render-elevenlabs:${explicitElevenVoiceId}`);
           }
+          // Fall through cleanly to Chatterbox or /api/tts/single if Render ElevenLabs failed
         }
 
         // 2. Render Chatterbox route (auto-uploads local .wav via /api/voices/clone once and caches voiceId)
@@ -1277,6 +1278,14 @@ async function synthesizeChatterboxSpeech(params: {
 
   if (!upstream.ok) {
     const errText = await upstream.text().catch(() => '');
+    const isCf530 =
+      upstream.status === 530 ||
+      /Cloudflare Tunnel error|errorCode:\s*1033/i.test(errText);
+    if (isCf530) {
+      throw new Error(
+        'El túnel de Cloudflare para Chatterbox está caído o expiró (HTTP 530).'
+      );
+    }
     throw new Error(
       `Chatterbox devolvió HTTP ${upstream.status}${errText ? `: ${errText.slice(0, 300)}` : ''}`
     );
@@ -1295,6 +1304,29 @@ async function synthesizeChatterboxSpeech(params: {
     contentType: contentType.includes('audio') ? contentType : 'audio/wav',
     wavUsed: wavName || params.voice || 'default',
   };
+}
+
+function formatUpstreamChatError(status: number, rawText: string): string {
+  if (status === 530 || /Cloudflare Tunnel error|errorCode:\s*1033/i.test(rawText)) {
+    return 'El túnel de Cloudflare (trycloudflare.com) está desconectado o expiró (HTTP 530). Reiniciá cloudflared en tu VPS o usá Gemini / OpenRouter / Ollama local.';
+  }
+  if (/<!doctype html|<html/i.test(rawText)) {
+    return `El servidor devolvió una página HTML de error (HTTP ${status}) en vez de JSON.`;
+  }
+  try {
+    const j = JSON.parse(rawText) as {
+      error?: string | { message?: string };
+      message?: string;
+    };
+    if (typeof j.error === 'string' && j.error.trim()) return j.error.trim().slice(0, 220);
+    if (j.error && typeof j.error === 'object' && j.error.message) {
+      return j.error.message.trim().slice(0, 220);
+    }
+    if (typeof j.message === 'string' && j.message.trim()) return j.message.trim().slice(0, 220);
+  } catch {
+    // plain text fallback
+  }
+  return rawText.trim().slice(0, 220) || `HTTP ${status}`;
 }
 
 function isPrivateIp(ip: string): boolean {
@@ -1447,6 +1479,7 @@ interface ChatRequestBody {
   worldDescription?: string;
   worldInfo?: IncomingLoreEntry[];
   messages?: IncomingMessage[];
+  allowFallback?: boolean;
 }
 
 function resolveBodyUserProfile(body: ChatRequestBody): UserProfile {
@@ -1463,11 +1496,21 @@ function resolveBodyUserProfile(body: ChatRequestBody): UserProfile {
   return migrated;
 }
 
-function buildPostHistoryNote(body: ChatRequestBody): string {
+function buildPostHistoryNote(
+  body: ChatRequestBody,
+  compactForLocalLlm = false
+): string {
   const charName = (body.character?.name || 'Personaje').trim();
   const profile = resolveBodyUserProfile(body);
   const userName = getCharacterAddressName(profile, body.userPersona?.name);
   const raw = body.postHistoryNote?.trim();
+  if (compactForLocalLlm) {
+    return applyMacros(
+      `Responde siempre en español natural en personaje como ${charName}, en 1 o 2 párrafos cortos con *acciones* y "diálogo".`,
+      charName,
+      userName
+    );
+  }
   const sceneState = body.sceneState
     ? migrateSceneState(body.sceneState, { name: charName })
     : null;
@@ -1484,11 +1527,36 @@ function buildPostHistoryNote(body: ChatRequestBody): string {
   return combined;
 }
 
-function buildSystemInstruction(body: ChatRequestBody): string {
+function buildSystemInstruction(
+  body: ChatRequestBody,
+  compactForLocalLlm = false
+): string {
   const charName = (body.character?.name || 'Personaje').trim();
   const profile = resolveBodyUserProfile(body);
   const userName = getCharacterAddressName(profile, body.userPersona?.name);
   const parts: string[] = [];
+
+  if (compactForLocalLlm) {
+    parts.push(
+      `Eres ${charName}. Hablas con ${userName} en una conversación de ficción privada en español. Mantente siempre en personaje, responde con calidez y naturalidad usando *acciones* y "diálogo".`
+    );
+    if (body.character?.description?.trim()) {
+      parts.push(
+        `Personaje: ${applyMacros(body.character.description.trim(), charName, userName).slice(0, 400)}`
+      );
+    }
+    if (body.character?.personality?.trim()) {
+      parts.push(
+        `Personalidad: ${applyMacros(body.character.personality.trim(), charName, userName).slice(0, 220)}`
+      );
+    }
+    if (body.character?.scenario?.trim()) {
+      parts.push(
+        `Escena: ${applyMacros(body.character.scenario.trim(), charName, userName).slice(0, 240)}`
+      );
+    }
+    return parts.join('\n\n');
+  }
 
   if (body.globalSystemPrompt?.trim()) {
     parts.push(applyMacros(body.globalSystemPrompt.trim(), charName, userName));
@@ -1676,6 +1744,8 @@ async function handleGeminiChat(
         (lastErrorMessage.includes('503') ||
           lastErrorMessage.includes('UNAVAILABLE') ||
           lastErrorMessage.includes('429') ||
+          lastErrorMessage.includes('404') ||
+          lastErrorMessage.includes('NOT_FOUND') ||
           lastErrorMessage.includes('high demand'));
       if (!isRetryable) {
         break;
@@ -1826,12 +1896,19 @@ async function handleCustomChat(
     ? body.stop.filter((s): s is string => typeof s === 'string' && s.length > 0)
     : [];
 
+  const isSmallLocalModel =
+    isNativeOllamaChat &&
+    /1b|1\.5b|2b|3b|tiny|mini|llama3\.2/i.test(modelName);
+  const effectiveNumCtx = isSmallLocalModel ? Math.min(numCtx, 1536) : numCtx;
+  const effectiveMaxTokens = isSmallLocalModel ? Math.max(maxTokens, 260) : maxTokens;
+
   const buildRequestPayload = (includePreset: boolean) =>
     isNativeOllamaChat
       ? {
           model: modelName,
           messages: openAiMessages,
           stream: true,
+          keep_alive: '5m',
           options: {
             temperature,
             top_p: topP,
@@ -1839,8 +1916,8 @@ async function handleCustomChat(
             min_p: minP,
             repeat_penalty: repeatPenalty,
             repeat_last_n: repeatLastN,
-            num_ctx: numCtx,
-            num_predict: maxTokens,
+            num_ctx: effectiveNumCtx,
+            num_predict: effectiveMaxTokens,
             ...(seed >= 0 ? { seed } : {}),
             ...(stopList.length > 0 ? { stop: stopList } : {}),
           },
@@ -1858,29 +1935,52 @@ async function handleCustomChat(
           stream: true,
         };
 
+  const tryFallbackIfAllowed = async (primaryErrMsg: string): Promise<boolean> => {
+    if (body.allowFallback === false) return false;
+    if (getGeminiClient()) {
+      await handleGeminiChat(
+        res,
+        'gemini-4-hydrogen',
+        systemInstruction,
+        messages,
+        continueMode,
+        postHistoryNote,
+        temperature
+      );
+      return true;
+    }
+    if (!isOpenRouter && getOpenRouterApiKey()) {
+      await handleCustomChat(
+        res,
+        {
+          ...body,
+          provider: 'custom',
+          customBaseUrl: OPENROUTER_API_BASE_URL,
+          model: process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL,
+          allowFallback: false,
+        },
+        systemInstruction,
+        messages,
+        continueMode,
+        postHistoryNote,
+        requestOrigin
+      );
+      return true;
+    }
+    void primaryErrMsg;
+    return false;
+  };
+
   try {
     let upstream = await fetch(targetUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(buildRequestPayload(true)),
+      signal: AbortSignal.timeout(45000),
     });
 
-    const extractUpstreamErrMsg = (raw: string): string => {
-      try {
-        const j = JSON.parse(raw) as {
-          error?: string | { message?: string };
-          message?: string;
-        };
-        if (typeof j.error === 'string' && j.error.trim()) return j.error.trim();
-        if (j.error && typeof j.error === 'object' && j.error.message) {
-          return j.error.message.trim();
-        }
-        if (typeof j.message === 'string' && j.message.trim()) return j.message.trim();
-      } catch {
-        // Fallback to raw text
-      }
-      return raw.slice(0, 300);
-    };
+    const extractUpstreamErrMsg = (raw: string, status = 500): string =>
+      formatUpstreamChatError(status, raw);
 
     const buildPayloadForModel = (overrideModel: string, includePreset: boolean) =>
       isNativeOllamaChat
@@ -1888,6 +1988,7 @@ async function handleCustomChat(
             model: overrideModel,
             messages: openAiMessages,
             stream: true,
+            keep_alive: '5m',
             options: {
               temperature,
               top_p: topP,
@@ -1895,8 +1996,8 @@ async function handleCustomChat(
               min_p: minP,
               repeat_penalty: repeatPenalty,
               repeat_last_n: repeatLastN,
-              num_ctx: numCtx,
-              num_predict: maxTokens,
+              num_ctx: effectiveNumCtx,
+              num_predict: effectiveMaxTokens,
               ...(seed >= 0 ? { seed } : {}),
               ...(stopList.length > 0 ? { stop: stopList } : {}),
             },
@@ -1914,24 +2015,29 @@ async function handleCustomChat(
             stream: true,
           };
 
-    if (!upstream.ok && isOpenRouter && openRouterTarget.preset) {
-      const errPreview = await upstream.text();
-      if (
-        upstream.status === 404 ||
-        upstream.status === 400 ||
-        upstream.status === 422
-      ) {
-        // Fallback cleanly to the base model if the preset slug does not exist on OpenRouter
+    if (!upstream.ok && isOpenRouter) {
+      if (openRouterTarget.preset && [400, 404, 422].includes(upstream.status)) {
+        await upstream.text().catch(() => '');
         upstream = await fetch(targetUrl, {
           method: 'POST',
           headers,
           body: JSON.stringify(buildPayloadForModel(modelName, false)),
+          signal: AbortSignal.timeout(30000),
         });
-      } else {
-        res.status(upstream.status).json({
-          error: `OpenRouter (${modelName}) devolvió ${upstream.status}: ${extractUpstreamErrMsg(errPreview)}`,
+      }
+      if (
+        !upstream.ok &&
+        modelName !== 'openrouter/free' &&
+        [400, 404, 422, 429, 502, 503].includes(upstream.status)
+      ) {
+        await upstream.text().catch(() => '');
+        modelName = 'openrouter/free';
+        upstream = await fetch(targetUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(buildPayloadForModel('openrouter/free', false)),
+          signal: AbortSignal.timeout(30000),
         });
-        return;
       }
     }
 
@@ -1966,16 +2072,17 @@ async function handleCustomChat(
               method: 'POST',
               headers,
               body: JSON.stringify(buildPayloadForModel(fallbackModel, false)),
+              signal: AbortSignal.timeout(45000),
             });
           } else if (installed.length > 0) {
-            res.status(404).json({
-              error: `El modelo "${modelName}" no está descargado en Ollama (404). Modelos instalados: ${installed.join(', ')}.`,
-            });
+            const msg = `El modelo "${modelName}" no está descargado en Ollama (404). Modelos instalados: ${installed.join(', ')}.`;
+            if (await tryFallbackIfAllowed(msg)) return;
+            res.status(404).json({ error: msg });
             return;
           } else {
-            res.status(404).json({
-              error: `El modelo "${modelName}" devolvió 404 y Ollama no tiene modelos descargados en ${originRoot}.`,
-            });
+            const msg = `El modelo "${modelName}" devolvió 404 y Ollama no tiene modelos descargados en ${originRoot}.`;
+            if (await tryFallbackIfAllowed(msg)) return;
+            res.status(404).json({ error: msg });
             return;
           }
         }
@@ -1983,26 +2090,35 @@ async function handleCustomChat(
         // Fall through with original 404 message
       }
       if (!upstream.ok && upstream.status === 404) {
-        res.status(404).json({
-          error: `El servidor de chat (${modelName}) devolvió 404: ${extractUpstreamErrMsg(errText404)}`,
-        });
+        const msg = `El servidor de chat (${modelName}) devolvió 404: ${extractUpstreamErrMsg(errText404, 404)}`;
+        if (await tryFallbackIfAllowed(msg)) return;
+        res.status(404).json({ error: msg });
         return;
       }
     }
 
     if (!upstream.ok) {
-      const errText = await upstream.text();
+      const errText = await upstream.text().catch(() => '');
+      const cleanErr = extractUpstreamErrMsg(errText, upstream.status);
       const extraHint =
         isOpenRouter && (upstream.status === 401 || upstream.status === 403)
           ? ' Verifica que OPENROUTER_API_KEY en el archivo .env de la VPS sea válida y tenga saldo/acceso.'
           : '';
-      res.status(upstream.status).json({
-        error: `El servidor de chat (${modelName}) devolvió ${upstream.status}: ${extractUpstreamErrMsg(errText)}${extraHint}`,
-      });
+      const fullErr = `El servidor de chat (${modelName}) devolvió ${upstream.status}: ${cleanErr}${extraHint}`;
+      if (await tryFallbackIfAllowed(fullErr)) return;
+      res.status(upstream.status).json({ error: fullErr });
       return;
     }
 
     const contentType = upstream.headers.get('content-type') || '';
+    if (contentType.includes('text/html')) {
+      const htmlSnippet = await upstream.text().catch(() => '');
+      const msg = formatUpstreamChatError(upstream.status, htmlSnippet);
+      if (await tryFallbackIfAllowed(msg)) return;
+      res.status(502).json({ error: msg });
+      return;
+    }
+
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -2096,6 +2212,7 @@ async function handleCustomChat(
     const message =
       err instanceof Error ? err.message : 'No se pudo conectar al modelo de chat.';
     if (!res.headersSent) {
+      if (await tryFallbackIfAllowed(message)) return;
       res.status(502).json({ error: message });
     } else {
       writeSseEvent(res, { error: message });
@@ -3305,7 +3422,7 @@ async function startServer(): Promise<void> {
     };
   };
 
-  app.get('/api/config', (_req: Request, res: Response) => {
+  app.get('/api/config', async (_req: Request, res: Response) => {
     const chatterboxUrl = getConfiguredChatterboxUrl();
     const rawChatUrl = process.env.CUSTOM_CHAT_BASE_URL?.trim() || 'http://127.0.0.1:11434';
     const customChatUrl = normalizeChatBaseUrl(rawChatUrl);
@@ -3313,22 +3430,68 @@ async function startServer(): Promise<void> {
       res.locals.telegramUserId as number | undefined
     );
     const studioConfig = readAndMigrateOllamaConfig(ollamaConfigFile);
+    const hasGeminiKey = Boolean(getGeminiClient());
+    const hasOpenRouterKey = Boolean(getOpenRouterApiKey());
+
+    let ollamaReachable = false;
+    let installedOllamaModels: string[] = [];
+    if (!isOpenRouterUrl(new URL(customChatUrl.startsWith('http') ? customChatUrl : 'http://127.0.0.1:11434'))) {
+      try {
+        const originRoot = new URL(customChatUrl).origin;
+        const probeRes = await fetch(`${originRoot}/api/tags`, {
+          signal: AbortSignal.timeout(650),
+        });
+        if (probeRes.ok) {
+          ollamaReachable = true;
+          const tagsJson = (await probeRes.json().catch(() => ({}))) as {
+            models?: Array<{ name?: string; model?: string }>;
+          };
+          installedOllamaModels = (tagsJson.models || [])
+            .map((m) => (m.name || m.model || '').trim())
+            .filter(Boolean);
+        }
+      } catch {
+        ollamaReachable = false;
+      }
+    }
+
+    const recommendedChatProvider: 'gemini' | 'custom' =
+      ollamaReachable && installedOllamaModels.length > 0
+        ? 'custom'
+        : hasOpenRouterKey && isOpenRouterUrl(new URL(customChatUrl.startsWith('http') ? customChatUrl : 'http://127.0.0.1:11434'))
+          ? 'custom'
+          : hasGeminiKey
+            ? 'gemini'
+            : 'custom';
+
+    const recommendedChatModel =
+      recommendedChatProvider === 'gemini'
+        ? 'gemini-4-hydrogen'
+        : installedOllamaModels[0] ||
+          (hasOpenRouterKey ? DEFAULT_OPENROUTER_MODEL : studioConfig.active_model || 'qwen-uncensored');
 
     res.json({
-      hasGeminiKey: Boolean(getGeminiClient()),
+      hasGeminiKey,
       hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
       hasElevenLabsKey: Boolean(getElevenLabsApiKey()),
       hasChatterboxUrl: Boolean(chatterboxUrl),
       chatterboxUrlConfigured: chatterboxUrl,
       hasCustomChatKey: Boolean(process.env.CUSTOM_CHAT_API_KEY?.trim()),
-      hasOpenRouterKey: Boolean(getOpenRouterApiKey()),
+      hasOpenRouterKey,
       openrouterEndpoint: OPENROUTER_API_BASE_URL,
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
       defaultTtsEngine: getDefaultTtsEngine(),
       defaultTtsEndpoint: chatterboxUrl,
-      defaultChatProvider: 'custom',
+      defaultChatProvider: recommendedChatProvider,
       defaultCustomBaseUrl: customChatUrl,
-      defaultCustomModel: studioConfig.active_model || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored',
+      defaultCustomModel:
+        (ollamaReachable && installedOllamaModels.length > 0 && !installedOllamaModels.includes(studioConfig.active_model))
+          ? installedOllamaModels[0]
+          : studioConfig.active_model || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored',
+      ollamaReachable,
+      installedOllamaModels,
+      recommendedChatProvider,
+      recommendedChatModel,
       activePort: PORT,
       buildMode: IS_PROD ? 'production' : 'development',
       buildTag: 'broadcast-v2',
@@ -3793,6 +3956,18 @@ async function startServer(): Promise<void> {
     });
   });
 
+  const resolveReqOrigin = (req: Request): string => {
+    const headerOrigin =
+      typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (/^https?:\/\//i.test(headerOrigin)) return headerOrigin;
+    const host = req.get('host');
+    if (host) {
+      const proto = req.protocol || 'http';
+      return `${proto}://${host}`;
+    }
+    return `http://127.0.0.1:${PORT}`;
+  };
+
   app.post('/api/chat/autodetect', async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       baseUrl?: string;
@@ -3806,26 +3981,20 @@ async function startServer(): Promise<void> {
       'http://127.0.0.1:11434';
     const rawBase = normalizeChatBaseUrl(rawBaseInput);
 
-    let primaryUrl: URL;
+    let primaryUrl: URL | null = null;
     try {
       primaryUrl = await validateExternalUrl(
         rawBase,
         process.env.CUSTOM_CHAT_BASE_URL
       );
-    } catch (err) {
-      res.status(400).json({
-        ok: false,
-        recommended: null,
-        working: [],
-        failed: [],
-        summary: err instanceof Error ? err.message : 'URL inválida.',
-      });
-      return;
+    } catch {
+      primaryUrl = null;
     }
 
     interface ProbeResult {
+      provider: 'gemini' | 'custom';
       baseUrl: string;
-      providerLabel: 'Ollama' | 'OpenRouter' | 'Custom';
+      providerLabel: 'Ollama' | 'OpenRouter' | 'Gemini' | 'Custom';
       model: string;
       ok: boolean;
       status: number;
@@ -3837,21 +4006,56 @@ async function startServer(): Promise<void> {
     const working: ProbeResult[] = [];
     const failed: ProbeResult[] = [];
 
-    const extractErrMsg = (rawText: string): string => {
-      try {
-        const j = JSON.parse(rawText) as {
-          error?: string | { message?: string };
-          message?: string;
-        };
-        if (typeof j.error === 'string' && j.error.trim()) return j.error.trim().slice(0, 160);
-        if (j.error && typeof j.error === 'object' && j.error.message) {
-          return j.error.message.trim().slice(0, 160);
-        }
-        if (typeof j.message === 'string' && j.message.trim()) return j.message.trim().slice(0, 160);
-      } catch {
-        // fallback
+    const probeGemini = async (): Promise<void> => {
+      const ai = getGeminiClient();
+      if (!ai) {
+        failed.push({
+          provider: 'gemini',
+          baseUrl: 'gemini',
+          providerLabel: 'Gemini',
+          model: 'gemini-4-hydrogen',
+          ok: false,
+          status: 400,
+          latencyMs: 0,
+          error: 'GEMINI_API_KEY no configurada en el servidor.',
+        });
+        return;
       }
-      return rawText.trim().slice(0, 160) || 'Sin detalles';
+      for (const candidate of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+        const started = Date.now();
+        try {
+          const resp = await ai.models.generateContent({
+            model: candidate,
+            contents: [{ role: 'user', parts: [{ text: 'Responde solo: OK' }] }],
+          });
+          const sample = (resp.text || '').trim();
+          const latencyMs = Date.now() - started;
+          if (sample) {
+            working.push({
+              provider: 'gemini',
+              baseUrl: 'gemini',
+              providerLabel: 'Gemini',
+              model: candidate,
+              ok: true,
+              status: 200,
+              latencyMs,
+              sample: sample.slice(0, 80),
+            });
+            return;
+          }
+        } catch (err) {
+          failed.push({
+            provider: 'gemini',
+            baseUrl: 'gemini',
+            providerLabel: 'Gemini',
+            model: candidate,
+            ok: false,
+            status: 500,
+            latencyMs: Date.now() - started,
+            error: err instanceof Error ? err.message.slice(0, 140) : 'Error Gemini',
+          });
+        }
+      }
     };
 
     const probeOpenRouter = async (): Promise<void> => {
@@ -3859,6 +4063,7 @@ async function startServer(): Promise<void> {
         getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
       if (!apiKey) {
         failed.push({
+          provider: 'custom',
           baseUrl: OPENROUTER_API_BASE_URL,
           providerLabel: 'OpenRouter',
           model: DEFAULT_OPENROUTER_MODEL,
@@ -3879,13 +4084,13 @@ async function startServer(): Promise<void> {
 
       const priorityModels = [
         DEFAULT_OPENROUTER_MODEL,
+        'openrouter/free',
         'google/gemma-3-27b-it:free',
         'google/gemma-3-12b-it:free',
         'google/gemma-3-4b-it:free',
         'meta-llama/llama-3.3-70b-instruct:free',
         'mistralai/mistral-small-3.1-24b-instruct:free',
         'qwen/qwen3-4b:free',
-        'openrouter/free',
       ];
 
       const liveFreeIds: string[] = [];
@@ -3919,16 +4124,21 @@ async function startServer(): Promise<void> {
         candidateSet.add(parseOpenRouterModelInput(reqModelClean).model);
       }
       for (const m of priorityModels) {
-        if (liveFreeIds.length === 0 || liveFreeIds.includes(m) || m === DEFAULT_OPENROUTER_MODEL || m === 'openrouter/free') {
+        if (
+          liveFreeIds.length === 0 ||
+          liveFreeIds.includes(m) ||
+          m === DEFAULT_OPENROUTER_MODEL ||
+          m === 'openrouter/free'
+        ) {
           candidateSet.add(m);
         }
       }
       for (const m of liveFreeIds) {
         candidateSet.add(m);
-        if (candidateSet.size >= 15) break;
+        if (candidateSet.size >= 12) break;
       }
 
-      const candidates = Array.from(candidateSet).slice(0, 15);
+      const candidates = Array.from(candidateSet).slice(0, 12);
       const testOneOpenRouter = async (modelId: string): Promise<ProbeResult> => {
         const started = Date.now();
         try {
@@ -3948,13 +4158,14 @@ async function startServer(): Promise<void> {
           if (!resp.ok) {
             const errTxt = await resp.text().catch(() => '');
             return {
+              provider: 'custom',
               baseUrl: OPENROUTER_API_BASE_URL,
               providerLabel: 'OpenRouter',
               model: modelId,
               ok: false,
               status: resp.status,
               latencyMs,
-              error: `HTTP ${resp.status}: ${extractErrMsg(errTxt)}`,
+              error: `HTTP ${resp.status}: ${formatUpstreamChatError(resp.status, errTxt)}`,
             };
           }
           const json = (await resp.json().catch(() => ({}))) as {
@@ -3964,6 +4175,7 @@ async function startServer(): Promise<void> {
           if (json.error) {
             const msg = typeof json.error === 'string' ? json.error : json.error.message || 'Error';
             return {
+              provider: 'custom',
               baseUrl: OPENROUTER_API_BASE_URL,
               providerLabel: 'OpenRouter',
               model: modelId,
@@ -3976,6 +4188,7 @@ async function startServer(): Promise<void> {
           const sample = (json.choices?.[0]?.message?.content || '').trim();
           if (!sample) {
             return {
+              provider: 'custom',
               baseUrl: OPENROUTER_API_BASE_URL,
               providerLabel: 'OpenRouter',
               model: modelId,
@@ -3986,6 +4199,7 @@ async function startServer(): Promise<void> {
             };
           }
           return {
+            provider: 'custom',
             baseUrl: OPENROUTER_API_BASE_URL,
             providerLabel: 'OpenRouter',
             model: modelId,
@@ -3996,6 +4210,7 @@ async function startServer(): Promise<void> {
           };
         } catch (err) {
           return {
+            provider: 'custom',
             baseUrl: OPENROUTER_API_BASE_URL,
             providerLabel: 'OpenRouter',
             model: modelId,
@@ -4034,13 +4249,16 @@ async function startServer(): Promise<void> {
 
       let ollamaModels: Array<{ name: string; size: number }> = [];
       let isOllama = targetUrlObj.port === '11434';
+      let cloudflare530 = false;
 
       try {
         const tagsRes = await fetch(`${originRoot}/api/tags`, {
           headers,
           signal: AbortSignal.timeout(4000),
         });
-        if (tagsRes.ok) {
+        if (tagsRes.status === 530) {
+          cloudflare530 = true;
+        } else if (tagsRes.ok && (tagsRes.headers.get('content-type') || '').includes('json')) {
           isOllama = true;
           const data = (await tagsRes.json()) as {
             models?: Array<{ name?: string; model?: string; size?: number }>;
@@ -4054,12 +4272,25 @@ async function startServer(): Promise<void> {
             .sort((a, b) => a.size - b.size);
         }
       } catch {
-        // May be non-Ollama OpenAI /v1 server
+        // May be non-Ollama OpenAI /v1 server or offline
+      }
+
+      if (cloudflare530) {
+        failed.push({
+          provider: 'custom',
+          baseUrl: originRoot,
+          providerLabel: 'Custom',
+          model: body.customModel?.trim() || 'tunnel-530',
+          ok: false,
+          status: 530,
+          latencyMs: 0,
+          error: 'El túnel de Cloudflare está caído o expiró (HTTP 530 / error 1033).',
+        });
+        return;
       }
 
       if (isOllama && ollamaModels.length > 0) {
-        // Test sequentially starting from lightest model so VPS RAM never spikes
-        for (const m of ollamaModels.slice(0, 8)) {
+        for (const m of ollamaModels.slice(0, 6)) {
           const started = Date.now();
           try {
             const chatRes = await fetch(`${originRoot}/api/chat`, {
@@ -4069,7 +4300,7 @@ async function startServer(): Promise<void> {
                 model: m.name,
                 messages: [{ role: 'user', content: 'Responde solo: OK' }],
                 stream: false,
-                keep_alive: '30s',
+                keep_alive: '2m',
                 options: {
                   num_predict: 10,
                   num_ctx: 512,
@@ -4082,13 +4313,14 @@ async function startServer(): Promise<void> {
             if (!chatRes.ok) {
               const errTxt = await chatRes.text().catch(() => '');
               failed.push({
+                provider: 'custom',
                 baseUrl: originRoot,
                 providerLabel: 'Ollama',
                 model: m.name,
                 ok: false,
                 status: chatRes.status,
                 latencyMs,
-                error: `HTTP ${chatRes.status}: ${extractErrMsg(errTxt)}`,
+                error: `HTTP ${chatRes.status}: ${formatUpstreamChatError(chatRes.status, errTxt)}`,
               });
               continue;
             }
@@ -4099,6 +4331,7 @@ async function startServer(): Promise<void> {
             const sample = (json.message?.content || json.response || '').trim();
             if (!sample) {
               failed.push({
+                provider: 'custom',
                 baseUrl: originRoot,
                 providerLabel: 'Ollama',
                 model: m.name,
@@ -4110,6 +4343,7 @@ async function startServer(): Promise<void> {
               continue;
             }
             working.push({
+              provider: 'custom',
               baseUrl: originRoot,
               providerLabel: 'Ollama',
               model: m.name,
@@ -4123,6 +4357,7 @@ async function startServer(): Promise<void> {
             }
           } catch (err) {
             failed.push({
+              provider: 'custom',
               baseUrl: originRoot,
               providerLabel: 'Ollama',
               model: m.name,
@@ -4138,6 +4373,7 @@ async function startServer(): Promise<void> {
 
       if (isOllama) {
         failed.push({
+          provider: 'custom',
           baseUrl: originRoot,
           providerLabel: 'Ollama',
           model: 'ollama-local',
@@ -4149,7 +4385,7 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      // OpenAI-compatible /v1/models fallback probe
+      // OpenAI-compatible /v1/models fallback probe (e.g. llama.cpp / vLLM / tunnel)
       const modelsUrl = baseClean.endsWith('/v1')
         ? `${baseClean}/models`
         : `${originRoot}/v1/models`;
@@ -4164,30 +4400,46 @@ async function startServer(): Promise<void> {
           headers,
           signal: AbortSignal.timeout(5000),
         });
-        if (listRes.ok) {
+        if (listRes.status === 530) {
+          failed.push({
+            provider: 'custom',
+            baseUrl: baseClean,
+            providerLabel: 'Custom',
+            model: 'tunnel-530',
+            ok: false,
+            status: 530,
+            latencyMs: 0,
+            error: 'El túnel de Cloudflare está caído o expiró (HTTP 530 / error 1033).',
+          });
+          return;
+        }
+        if (listRes.ok && (listRes.headers.get('content-type') || '').includes('json')) {
           const listJson = (await listRes.json()) as { data?: Array<{ id?: string }> };
           customCandidates = (listJson.data || [])
             .map((m) => (m.id || '').trim())
             .filter(Boolean)
-            .slice(0, 8);
+            .slice(0, 6);
         }
       } catch {
         // Ignore
       }
-      if (customCandidates.length === 0 && body.customModel?.trim()) {
+      if (
+        customCandidates.length === 0 &&
+        body.customModel?.trim() &&
+        !body.customModel.includes('/')
+      ) {
         customCandidates = [body.customModel.trim()];
       }
       if (customCandidates.length === 0) {
         failed.push({
+          provider: 'custom',
           baseUrl: originRoot,
-          providerLabel: isOllama ? 'Ollama' : 'Custom',
+          providerLabel: 'Custom',
           model: body.customModel?.trim() || 'sin-modelo',
           ok: false,
           status: 404,
           latencyMs: 0,
-          error: isOllama
-            ? `Ollama en ${originRoot} no tiene modelos instalados o no respondió.`
-            : `No se encontraron modelos en ${baseClean}.`,
+          error: `No se encontraron modelos en ${baseClean}.`,
         });
         return;
       }
@@ -4210,13 +4462,14 @@ async function startServer(): Promise<void> {
           if (!resp.ok) {
             const errTxt = await resp.text().catch(() => '');
             failed.push({
+              provider: 'custom',
               baseUrl: baseClean,
               providerLabel: 'Custom',
               model: mName,
               ok: false,
               status: resp.status,
               latencyMs,
-              error: `HTTP ${resp.status}: ${extractErrMsg(errTxt)}`,
+              error: `HTTP ${resp.status}: ${formatUpstreamChatError(resp.status, errTxt)}`,
             });
             continue;
           }
@@ -4226,6 +4479,7 @@ async function startServer(): Promise<void> {
           const sample = (json.choices?.[0]?.message?.content || '').trim();
           if (sample) {
             working.push({
+              provider: 'custom',
               baseUrl: baseClean,
               providerLabel: 'Custom',
               model: mName,
@@ -4238,6 +4492,7 @@ async function startServer(): Promise<void> {
           }
         } catch (err) {
           failed.push({
+            provider: 'custom',
             baseUrl: baseClean,
             providerLabel: 'Custom',
             model: mName,
@@ -4250,27 +4505,35 @@ async function startServer(): Promise<void> {
       }
     };
 
-    const primaryIsOpenRouter = isOpenRouterUrl(primaryUrl);
+    const primaryIsOpenRouter = Boolean(primaryUrl && isOpenRouterUrl(primaryUrl));
     if (primaryIsOpenRouter) {
       await probeOpenRouter();
       if (working.length === 0) {
         try {
-          const localOllama = new URL('http://127.0.0.1:11434');
-          await probeOllamaOrCustom(localOllama);
+          await probeOllamaOrCustom(new URL('http://127.0.0.1:11434'));
         } catch {
           // ignore
         }
       }
+      if (working.length === 0 && getGeminiClient()) {
+        await probeGemini();
+      }
     } else {
-      await probeOllamaOrCustom(primaryUrl);
+      if (primaryUrl) {
+        await probeOllamaOrCustom(primaryUrl);
+      }
       if (working.length === 0 && (getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim())) {
         await probeOpenRouter();
       }
+      if (working.length === 0 && getGeminiClient()) {
+        await probeGemini();
+      }
     }
 
+    // Even if custom failed/worked, always offer Gemini if configured and not probed yet when nothing worked
     const recommended = working[0] || null;
     const summary = recommended
-      ? `Listo: ${recommended.providerLabel} (${recommended.model}) respondió en ${recommended.latencyMs} ms. ${working.length} modelo(s) funcionando, ${failed.length} descartado(s).`
+      ? `Listo: ${recommended.providerLabel} (${recommended.model}) respondió 200 OK en ${recommended.latencyMs} ms.`
       : `Ningún completador respondió con éxito (${failed.length} probado(s)). ${failed[0]?.error || ''}`.trim();
 
     res.json({
@@ -4281,18 +4544,6 @@ async function startServer(): Promise<void> {
       summary,
     });
   });
-
-  const resolveReqOrigin = (req: Request): string => {
-    const headerOrigin =
-      typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-    if (/^https?:\/\//i.test(headerOrigin)) return headerOrigin;
-    const host = req.get('host');
-    if (host) {
-      const proto = req.protocol || 'http';
-      return `${proto}://${host}`;
-    }
-    return `http://127.0.0.1:${PORT}`;
-  };
 
   app.post('/api/chat', async (req: Request, res: Response) => {
     const body = (req.body || {}) as ChatRequestBody;
@@ -4306,8 +4557,34 @@ async function startServer(): Promise<void> {
         )
       : [];
 
-    const systemInstruction = buildSystemInstruction(body);
-    const postHistoryNote = buildPostHistoryNote(body);
+    const wantsGemini =
+      body.provider === 'gemini' ||
+      body.customBaseUrl?.trim().toLowerCase() === 'gemini' ||
+      (body.provider !== 'custom' && (body.model || '').trim().startsWith('gemini-'));
+
+    if (wantsGemini) {
+      const systemInstruction = buildSystemInstruction(body, false);
+      const postHistoryNote = buildPostHistoryNote(body, false);
+      const continueMode = Boolean(body.continueMode);
+      await handleGeminiChat(
+        res,
+        body.model?.trim() || 'gemini-4-hydrogen',
+        systemInstruction,
+        messages,
+        continueMode,
+        postHistoryNote,
+        typeof body.temperature === 'number' ? body.temperature : 0.85
+      );
+      return;
+    }
+
+    const baseStr = (body.customBaseUrl || '').trim();
+    const isSmallLocalLlm =
+      !isOpenRouterUrl(new URL(baseStr.startsWith('http') ? baseStr : 'http://127.0.0.1:11434')) &&
+      /1b|1\.5b|2b|3b|tiny|mini|llama3\.2/i.test(body.model || '');
+
+    const systemInstruction = buildSystemInstruction(body, isSmallLocalLlm);
+    const postHistoryNote = buildPostHistoryNote(body, isSmallLocalLlm);
     const continueMode = Boolean(body.continueMode);
 
     await handleCustomChat(
@@ -4343,8 +4620,8 @@ async function startServer(): Promise<void> {
         )
       : [];
 
-    const systemInstruction = buildSystemInstruction(body);
-    const postHistoryNote = buildPostHistoryNote(body);
+    const systemInstruction = buildSystemInstruction(body, false);
+    const postHistoryNote = buildPostHistoryNote(body, false);
     const continueMode = Boolean(body.continueMode);
 
     await handleCustomChat(
@@ -4543,6 +4820,28 @@ async function startServer(): Promise<void> {
           return;
         } catch (fallbackErr) {
           console.error('[TTS Error][Chatterbox->Gemini Fallback]', fallbackErr);
+        }
+      }
+
+      if (rawEndpoint !== DEFAULT_RENDER_TTS_URL) {
+        try {
+          const renderFallback = await synthesizeChatterboxSpeech({
+            endpointUrl: DEFAULT_RENDER_TTS_URL,
+            text,
+            voice,
+            voiceWavFile: body.voiceWavFile,
+            exaggeration: body.exaggeration,
+            cfgWeight: body.cfgWeight,
+            speed: body.speed,
+          });
+          res.setHeader('Content-Type', renderFallback.contentType);
+          res.setHeader('X-TTS-Engine', `render-fallback:${renderFallback.wavUsed}`);
+          res.setHeader('X-TTS-Fallback', 'chatterbox->render');
+          res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
+          res.send(renderFallback.audioBuffer);
+          return;
+        } catch (renderErr) {
+          console.error('[TTS Error][Chatterbox->Render Fallback]', renderErr);
         }
       }
 

@@ -172,6 +172,10 @@ export interface ServerConfigInfo {
   defaultChatProvider?: ChatProvider;
   defaultCustomBaseUrl: string;
   defaultCustomModel: string;
+  ollamaReachable?: boolean;
+  installedOllamaModels?: string[];
+  recommendedChatProvider?: ChatProvider;
+  recommendedChatModel?: string;
   activePort?: number;
   buildMode?: 'production' | 'development';
   buildTag?: string;
@@ -180,8 +184,9 @@ export interface ServerConfigInfo {
 }
 
 export interface AutodetectProbeResult {
+  provider?: ChatProvider;
   baseUrl: string;
-  providerLabel: 'Ollama' | 'OpenRouter' | 'Custom';
+  providerLabel: 'Ollama' | 'OpenRouter' | 'Gemini' | 'Custom';
   model: string;
   ok: boolean;
   status: number;
