@@ -12,6 +12,7 @@ import type { Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import type {
   CharacterCard,
+  ImageGenConfig,
   PhotoTriggerKind,
   SceneState,
   UserProfile,
@@ -168,6 +169,39 @@ function isOpenRouterUrl(parsed: URL): boolean {
   return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
 }
 
+function safeIsOpenRouterUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase() === 'openrouter') return true;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`);
+    return isOpenRouterUrl(parsed);
+  } catch {
+    return trimmed.toLowerCase().includes('openrouter.ai');
+  }
+}
+
+function isTunnelHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h.endsWith('.trycloudflare.com') ||
+    h.endsWith('.ngrok-free.app') ||
+    h.endsWith('.ngrok.io') ||
+    h.endsWith('.ngrok.app') ||
+    h.endsWith('.loca.lt') ||
+    h.endsWith('.serveo.net') ||
+    h.endsWith('.gradio.live')
+  );
+}
+
+function buildTunnelHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    'ngrok-skip-browser-warning': 'true',
+    'Bypass-Tunnel-Reminder': 'true',
+    ...extra,
+  };
+}
+
 const DEFAULT_RENDER_TTS_URL = 'https://tts-delivery.onrender.com';
 
 function getConfiguredChatterboxUrl(): string {
@@ -321,6 +355,7 @@ function getGeminiClient(): GoogleGenAI | null {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      timeout: 15000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -1680,12 +1715,16 @@ async function handleGeminiChat(
     return;
   }
 
-  const allowedModels = new Set(['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']);
+  const allowedModels = new Set([
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash-lite',
+  ]);
   const primaryModel = allowedModels.has(model) ? model : 'gemini-4-hydrogen';
   const fallbackChain = [
     primaryModel,
     'gemini-3.1-flash-lite',
-    'gemini-2.5-flash',
+    'gemini-3.5-flash-lite',
   ].filter((m, idx, arr) => arr.indexOf(m) === idx);
 
   const contents = messages.map((m) => ({
@@ -1696,24 +1735,34 @@ async function handleGeminiChat(
   if (continueMode || contents.length === 0) {
     const continueCue =
       '(Continúa la escena de manera natural en personaje sin repetir líneas anteriores.)';
-    contents.push({
-      role: 'user',
-      parts: [
-        {
-          text: postHistoryNote ? `${postHistoryNote}\n\n${continueCue}` : continueCue,
-        },
-      ],
-    });
+    const noteText = postHistoryNote ? `${postHistoryNote}\n\n${continueCue}` : continueCue;
+    if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
+      contents[contents.length - 1].parts.push({ text: `\n\n${noteText}` });
+    } else {
+      contents.push({
+        role: 'user',
+        parts: [{ text: noteText }],
+      });
+    }
   } else if (postHistoryNote) {
-    contents.push({
-      role: 'user',
-      parts: [{ text: postHistoryNote }],
-    });
+    if (contents[contents.length - 1].role === 'user') {
+      contents[contents.length - 1].parts.push({ text: `\n\n${postHistoryNote}` });
+    } else {
+      contents.push({
+        role: 'user',
+        parts: [{ text: postHistoryNote }],
+      });
+    }
   }
 
-  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
+  let sseStarted = false;
+  const ensureSseHeaders = () => {
+    if (sseStarted) return;
+    sseStarted = true;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+  };
 
   let lastErrorMessage = 'Error al generar respuesta.';
   for (const candidateModel of fallbackChain) {
@@ -1725,14 +1774,20 @@ async function handleGeminiChat(
         config: {
           systemInstruction,
           temperature: Math.min(2, Math.max(0, temperature)),
+          abortSignal: AbortSignal.timeout(15000),
         },
       });
 
       for await (const chunk of stream) {
         if (chunk.text) {
+          ensureSseHeaders();
           emittedToken = true;
           writeSseEvent(res, { token: chunk.text });
         }
+      }
+      if (!emittedToken) {
+        lastErrorMessage = `El modelo ${candidateModel} no devolvió texto.`;
+        continue;
       }
       writeSseEvent(res, { done: true, model: candidateModel });
       res.end();
@@ -1746,7 +1801,10 @@ async function handleGeminiChat(
           lastErrorMessage.includes('429') ||
           lastErrorMessage.includes('404') ||
           lastErrorMessage.includes('NOT_FOUND') ||
-          lastErrorMessage.includes('high demand'));
+          lastErrorMessage.includes('high demand') ||
+          lastErrorMessage.includes('aborted') ||
+          lastErrorMessage.includes('timeout') ||
+          lastErrorMessage.includes('TimeoutError'));
       if (!isRetryable) {
         break;
       }
@@ -1754,9 +1812,9 @@ async function handleGeminiChat(
   }
 
   if (!res.headersSent) {
-    res.status(500).json({ error: lastErrorMessage });
+    res.status(502).json({ error: formatUpstreamChatError(502, lastErrorMessage) });
   } else {
-    writeSseEvent(res, { error: lastErrorMessage });
+    writeSseEvent(res, { error: formatUpstreamChatError(502, lastErrorMessage) });
     res.end();
   }
 }
@@ -1862,9 +1920,9 @@ async function handleCustomChat(
     });
   }
 
-  const headers: Record<string, string> = {
+  const headers: Record<string, string> = buildTunnelHeaders({
     'Content-Type': 'application/json',
-  };
+  });
   if (apiKey) {
     headers.Authorization = `Bearer ${apiKey}`;
   }
@@ -2041,15 +2099,16 @@ async function handleCustomChat(
       }
     }
 
-    // If local Ollama returns 404 (e.g., stale deleted model like qwen-uncensored), inspect /api/tags and retry with installed model
+    // If Ollama / Colab returns 404 (e.g., wrong CUSTOM_CHAT_MODEL or Colab /v1 endpoint), inspect /api/tags and validate
     if (!upstream.ok && upstream.status === 404 && !isOpenRouter) {
       const errText404 = await upstream.text().catch(() => '');
       const originRoot = `${validatedBase.protocol}//${validatedBase.host}`;
       try {
         const tagsResp = await fetch(`${originRoot}/api/tags`, {
-          signal: AbortSignal.timeout(4000),
+          headers: buildTunnelHeaders(),
+          signal: AbortSignal.timeout(4500),
         });
-        if (tagsResp.ok) {
+        if (tagsResp.ok && (tagsResp.headers.get('content-type') || '').includes('json')) {
           const tagsJson = (await tagsResp.json()) as {
             models?: Array<{ name?: string; model?: string }>;
           };
@@ -2057,33 +2116,58 @@ async function handleCustomChat(
             .map((m) => (m.name || m.model || '').trim())
             .filter(Boolean);
           const reqLower = modelName.toLowerCase();
-          const fallbackModel =
-            installed.find((m) => m.toLowerCase() === reqLower) ||
-            installed.find((m) =>
-              m.toLowerCase().startsWith(reqLower.split(':')[0])
-            ) ||
-            (reqLower === 'qwen-uncensored' || installed.length === 1
+          const exactMatch = installed.find((m) => m.toLowerCase() === reqLower);
+          const prefixMatches = installed.filter(
+            (m) => m.toLowerCase().split(':')[0] === reqLower.split(':')[0]
+          );
+          const autoMatch =
+            exactMatch ||
+            (prefixMatches.length === 1 ? prefixMatches[0] : undefined) ||
+            (body.allowFallback !== false && (reqLower === 'qwen-uncensored' || installed.length === 1)
               ? installed[0]
               : undefined);
 
-          if (fallbackModel) {
-            modelName = fallbackModel;
+          if (autoMatch) {
+            modelName = autoMatch;
             upstream = await fetch(targetUrl, {
               method: 'POST',
               headers,
-              body: JSON.stringify(buildPayloadForModel(fallbackModel, false)),
+              body: JSON.stringify(buildPayloadForModel(autoMatch, false)),
               signal: AbortSignal.timeout(45000),
             });
           } else if (installed.length > 0) {
-            const msg = `El modelo "${modelName}" no está descargado en Ollama (404). Modelos instalados: ${installed.join(', ')}.`;
+            const msg = `⚠️ El modelo "${modelName}" no existe en /api/tags de Ollama (${originRoot}). Modelos disponibles: ${installed.join(', ')}.`;
             if (await tryFallbackIfAllowed(msg)) return;
-            res.status(404).json({ error: msg });
+            res.status(404).json({ error: msg, availableModels: installed });
             return;
           } else {
             const msg = `El modelo "${modelName}" devolvió 404 y Ollama no tiene modelos descargados en ${originRoot}.`;
             if (await tryFallbackIfAllowed(msg)) return;
-            res.status(404).json({ error: msg });
+            res.status(404).json({ error: msg, availableModels: [] });
             return;
+          }
+        } else if (isNativeOllamaChat) {
+          // Colab / tunnel might expose OpenAI /v1/chat/completions instead of Ollama /api/chat
+          const openAiTarget = normalized.endsWith('/v1')
+            ? `${normalized}/chat/completions`
+            : `${originRoot}/v1/chat/completions`;
+          const openAiRetryPayload = {
+            model: modelName,
+            messages: openAiMessages,
+            temperature,
+            top_p: topP,
+            max_tokens: maxTokens,
+            ...(stopList.length > 0 ? { stop: stopList } : {}),
+            stream: true,
+          };
+          const retryOpenAi = await fetch(openAiTarget, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(openAiRetryPayload),
+            signal: AbortSignal.timeout(45000),
+          });
+          if (retryOpenAi.ok) {
+            upstream = retryOpenAi;
           }
         }
       } catch {
@@ -2683,12 +2767,130 @@ async function startServer(): Promise<void> {
     res.sendFile(fullPath);
   });
 
+  app.post('/api/photos/test', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as { endpointUrl?: string };
+      const rawEndpoint = (
+        body.endpointUrl?.trim() ||
+        process.env.IMAGE_ENDPOINT_URL?.trim() ||
+        ''
+      ).trim();
+
+      if (!rawEndpoint) {
+        res.status(400).json({
+          ok: false,
+          error:
+            'Falta la URL de Automatic1111 (pegá la URL de Colab https://....trycloudflare.com).',
+        });
+        return;
+      }
+
+      const validated = await validateExternalUrl(
+        normalizeHttpUrl(rawEndpoint),
+        process.env.IMAGE_ENDPOINT_URL?.trim()
+      );
+      const root = validated
+        .toString()
+        .replace(/\/+$/, '')
+        .replace(/\/sdapi\/v1\/(txt2img|sd-models)$/i, '');
+      const modelsUrl = `${root}/sdapi/v1/sd-models`;
+      const isTunnel = isTunnelHost(validated.hostname);
+
+      const sdRes = await fetch(modelsUrl, {
+        method: 'GET',
+        headers: buildTunnelHeaders({ Accept: 'application/json' }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (sdRes.status === 502 && isTunnel) {
+        res.status(502).json({
+          ok: false,
+          status: 502,
+          isTunnel: true,
+          error:
+            'El túnel Cloudflare respondió 502: el túnel está activo, pero Automatic1111 en Colab todavía está arrancando o no está escuchando con --api en el puerto del túnel.',
+        });
+        return;
+      }
+
+      if (sdRes.status === 530 && isTunnel) {
+        res.status(502).json({
+          ok: false,
+          status: 530,
+          isTunnel: true,
+          error:
+            'El túnel de Google Colab / Cloudflare expiró (HTTP 530). Generá una nueva URL en Colab y pegala acá.',
+        });
+        return;
+      }
+
+      if (!sdRes.ok) {
+        res.status(sdRes.status).json({
+          ok: false,
+          status: sdRes.status,
+          isTunnel,
+          error: `Automatic1111 respondió HTTP ${sdRes.status} al consultar /sdapi/v1/sd-models.`,
+        });
+        return;
+      }
+
+      const text = await sdRes.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        res.status(502).json({
+          ok: false,
+          status: 502,
+          isTunnel,
+          error:
+            'El endpoint no devolvió JSON en /sdapi/v1/sd-models (verificá que Automatic1111 esté lanzado con --api y sin pantalla HTML de bloqueo).',
+        });
+        return;
+      }
+
+      const models = Array.isArray(parsed)
+        ? parsed
+            .map((m) =>
+              m && typeof m === 'object'
+                ? String(
+                    (m as { title?: string; model_name?: string }).title ||
+                      (m as { model_name?: string }).model_name ||
+                      ''
+                  ).trim()
+                : ''
+            )
+            .filter(Boolean)
+        : [];
+
+      res.json({
+        ok: true,
+        status: 200,
+        endpointUrl: root,
+        modelsCount: models.length,
+        models: models.slice(0, 12),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isDnsOrTunnel = /ENOTFOUND|EAI_AGAIN|fetch failed|No se pudo resolver/i.test(msg);
+      res.status(502).json({
+        ok: false,
+        error: isDnsOrTunnel
+          ? 'No se pudo conectar al endpoint de Automatic1111 (verificá que el túnel de Colab siga encendido o pegá la nueva URL).'
+          : msg,
+      });
+    }
+  });
+
   app.post('/api/photos/generate', async (req: Request, res: Response) => {
     try {
       const body = (req.body || {}) as {
         character?: Partial<CharacterCard>;
         sceneState?: Partial<SceneState>;
         trigger?: PhotoTriggerKind;
+        bypassCooldown?: boolean;
+        mode?: 'scene' | 'portrait';
+        imageConfig?: Partial<ImageGenConfig>;
       };
       const char = (body.character || {}) as CharacterCard;
       if (!char.name || !char.name.trim()) {
@@ -2696,8 +2898,15 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const mode = body.mode === 'portrait' ? 'portrait' : 'scene';
+      const bypassCooldown = body.bypassCooldown === true || mode === 'portrait';
+
       const scene = migrateSceneState(body.sceneState, char);
-      if (scene.hasSentPhotoBefore && scene.turnsSinceLastPhoto < PHOTO_COOLDOWN_TURNS) {
+      if (
+        !bypassCooldown &&
+        scene.hasSentPhotoBefore &&
+        scene.turnsSinceLastPhoto < PHOTO_COOLDOWN_TURNS
+      ) {
         res.status(200).json({
           ok: false,
           skipped: true,
@@ -2714,7 +2923,7 @@ async function startServer(): Promise<void> {
         'random',
       ]);
       const trigger: PhotoTriggerKind =
-        body.trigger && allowedTriggers.has(body.trigger) ? body.trigger : 'random';
+        body.trigger && allowedTriggers.has(body.trigger) ? body.trigger : 'explicit';
 
       const built = buildCharacterPhotoPrompt({
         character: char,
@@ -2722,43 +2931,131 @@ async function startServer(): Promise<void> {
         trigger,
       });
 
+      const reqImgCfg = body.imageConfig || {};
+      const requestedSource =
+        reqImgCfg.source === 'automatic1111' || reqImgCfg.source === 'gemini'
+          ? reqImgCfg.source
+          : 'auto';
+      const configuredImageUrl = (
+        reqImgCfg.endpointUrl?.trim() ||
+        process.env.IMAGE_ENDPOINT_URL?.trim() ||
+        ''
+      ).trim();
+
+      const useAutomatic1111 =
+        requestedSource === 'automatic1111' ||
+        (requestedSource === 'auto' && Boolean(configuredImageUrl));
+
+      if (requestedSource === 'automatic1111' && !configuredImageUrl) {
+        res.status(400).json({
+          error:
+            'Elegiste Automatic1111 pero falta la URL del notebook de Colab (pegala en Configuración -> Generación de Imágenes).',
+        });
+        return;
+      }
+
+      const styleSuffix = (
+        reqImgCfg.stylePrompt ??
+        'cinematic photo, 35mm, film grain, shallow depth of field, natural skin texture'
+      ).trim();
+      const negativePrompt = (
+        reqImgCfg.negativePrompt ??
+        'cartoon, 3d render, plastic skin, extra fingers, deformed hands, blurry, watermark'
+      ).trim();
+
+      const finalPrompt =
+        mode === 'portrait'
+          ? [
+              `close-up portrait of ${char.name}, ${
+                char.description
+                  ?.replace(/\{\{char\}\}/gi, char.name)
+                  .replace(/\{\{user\}\}/gi, '')
+                  .trim()
+                  .slice(0, 240) || 'natural expressive face'
+              }`,
+              'head and shoulders, looking at camera, natural expression',
+              styleSuffix,
+            ]
+              .filter(Boolean)
+              .join(', ')
+          : [built.prompt, styleSuffix].filter(Boolean).join(', ');
+
       ensureDataDirs();
       let imageBuffer: Buffer | null = null;
       let ext = '.png';
 
-      // Option 1: Optional local SD/Comfy endpoint (IMAGE_ENDPOINT_URL)
-      const localImageUrl = (process.env.IMAGE_ENDPOINT_URL || '').trim();
-      if (localImageUrl) {
+      // Option 1: Automatic1111 / Colab / Local SD (/sdapi/v1/txt2img)
+      if (useAutomatic1111 && configuredImageUrl) {
         const validated = await validateExternalUrl(
-          normalizeHttpUrl(localImageUrl),
-          localImageUrl
+          normalizeHttpUrl(configuredImageUrl),
+          process.env.IMAGE_ENDPOINT_URL?.trim()
         );
-        const root = validated.toString().replace(/\/+$/, '');
-        const txt2imgUrl = root.endsWith('/sdapi/v1/txt2img')
-          ? root
-          : `${root}/sdapi/v1/txt2img`;
-        const sdRes = await fetch(txt2imgUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: built.prompt,
-            negative_prompt:
-              'text, watermark, signature, letters, logo, ui, extra fingers, deformed, studio lighting',
-            width: 576,
-            height: 768,
-            steps: 18,
-            cfg_scale: 6.5,
-            seed: built.seed,
-          }),
-          signal: AbortSignal.timeout(60000),
-        });
-        if (!sdRes.ok) {
-          throw new Error(`Endpoint local de imagen devolvió HTTP ${sdRes.status}.`);
+        const isTunnel = isTunnelHost(validated.hostname);
+        const root = validated
+          .toString()
+          .replace(/\/+$/, '')
+          .replace(/\/sdapi\/v1\/txt2img$/i, '');
+        const txt2imgUrl = `${root}/sdapi/v1/txt2img`;
+
+        const safeWidth = Math.min(1536, Math.max(256, Number(reqImgCfg.width) || 832));
+        const safeHeight = Math.min(1536, Math.max(256, Number(reqImgCfg.height) || 1216));
+        const safeSteps = Math.min(80, Math.max(4, Number(reqImgCfg.steps) || 28));
+        const safeCfg = Math.min(20, Math.max(1, Number(reqImgCfg.cfgScale) || 6));
+        const safeSampler = (reqImgCfg.samplerName || 'DPM++ 2M Karras').trim();
+
+        let sdRes: globalThis.Response;
+        try {
+          sdRes = await fetch(txt2imgUrl, {
+            method: 'POST',
+            headers: buildTunnelHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              prompt: finalPrompt,
+              negative_prompt: negativePrompt,
+              width: safeWidth,
+              height: safeHeight,
+              steps: safeSteps,
+              cfg_scale: safeCfg,
+              sampler_name: safeSampler,
+              seed: built.seed,
+            }),
+            signal: AbortSignal.timeout(210000),
+          });
+        } catch (fetchErr) {
+          const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+          if (/TimeoutError|AbortError|timed out/i.test(msg)) {
+            throw new Error(
+              'Automatic1111 tardó más de 3 minutos y medio en generar (si es la primera imagen cargando el checkpoint en Colab, volvé a intentar en unos segundos).'
+            );
+          }
+          if (isTunnel && /ENOTFOUND|EAI_AGAIN|fetch failed/i.test(msg)) {
+            throw new Error(
+              `El túnel de Colab (${validated.hostname}) expiró o se cerró. Copiá la nueva URL del notebook y pegala en Configuración.`
+            );
+          }
+          throw fetchErr;
         }
+
+        if (sdRes.status === 502 && isTunnel) {
+          throw new Error(
+            'El túnel Cloudflare devolvió 502: Automatic1111 en Colab todavía está iniciando o no está escuchando con --api en el puerto del túnel.'
+          );
+        }
+        if (sdRes.status === 530 && isTunnel) {
+          throw new Error(
+            'El túnel de Google Colab / Cloudflare expiró (HTTP 530). Generá una URL nueva en Colab.'
+          );
+        }
+        if (!sdRes.ok) {
+          const detail = await sdRes.text().catch(() => '');
+          throw new Error(
+            `Automatic1111 devolvió HTTP ${sdRes.status}${detail ? `: ${detail.slice(0, 140)}` : '.'}`
+          );
+        }
+
         const sdData = (await sdRes.json()) as { images?: string[] };
         const b64 = sdData.images?.[0];
         if (!b64) {
-          throw new Error('El endpoint local de imagen no devolvió ninguna foto.');
+          throw new Error('Automatic1111 no devolvió ninguna imagen en la respuesta.');
         }
         imageBuffer = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ''), 'base64');
         ext = '.png';
@@ -2768,14 +3065,14 @@ async function startServer(): Promise<void> {
         if (!ai) {
           res.status(503).json({
             error:
-              'Falta GEMINI_API_KEY o IMAGE_ENDPOINT_URL en el servidor para generar fotos en escena.',
+              'Falta GEMINI_API_KEY o URL de Automatic1111 para generar imágenes.',
           });
           return;
         }
         const runGeminiImg = async (withSeed: boolean) =>
           ai.models.generateContent({
             model: 'gemini-3.1-flash-lite-image',
-            contents: { parts: [{ text: built.prompt }] },
+            contents: { parts: [{ text: finalPrompt }] },
             config: {
               imageConfig: {
                 aspectRatio: '3:4',
@@ -2824,10 +3121,11 @@ async function startServer(): Promise<void> {
 
       res.json({
         ok: true,
+        engineUsed: useAutomatic1111 ? 'automatic1111' : 'gemini',
         photo: {
           media_id: mediaId,
           url: `/api/photos/file/${encodeURIComponent(filename)}`,
-          caption: built.caption || undefined,
+          caption: mode === 'portrait' ? undefined : built.caption || undefined,
           tags: built.tags,
           trigger,
           seed: built.seed,
@@ -3422,6 +3720,269 @@ async function startServer(): Promise<void> {
     };
   };
 
+  async function validateOllamaModelAvailability(params?: {
+    baseUrl?: string;
+    model?: string;
+    timeoutMs?: number;
+  }) {
+    const envConfiguredModel = process.env.CUSTOM_CHAT_MODEL?.trim() || '';
+    const configuredModel = (params?.model ?? envConfiguredModel).trim();
+    const rawBaseInput =
+      params?.baseUrl?.trim() ||
+      process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
+      'http://127.0.0.1:11434';
+    const rawBase = normalizeChatBaseUrl(rawBaseInput);
+    const timeoutMs = params?.timeoutMs ?? 4500;
+
+    let validatedBase: URL;
+    try {
+      validatedBase = await validateExternalUrl(
+        rawBase,
+        process.env.CUSTOM_CHAT_BASE_URL
+      );
+    } catch (err) {
+      let tunnelDetected = false;
+      let rawHost = rawBase;
+      try {
+        const parsedRaw = new URL(rawBase);
+        rawHost = parsedRaw.hostname;
+        tunnelDetected = isTunnelHost(parsedRaw.hostname);
+      } catch {
+        // ignore
+      }
+      return {
+        ok: false,
+        reachable: false,
+        isTunnel: tunnelDetected,
+        baseUrl: rawBase,
+        configuredModel,
+        envConfiguredModel,
+        modelExists: false,
+        matchedModel: null,
+        availableModels: [] as string[],
+        alertSeverity: 'error' as const,
+        alertMessage: tunnelDetected
+          ? `El túnel de Google Colab / Cloudflare (${rawHost}) ya expiró o está apagado (no resuelve DNS). Generá una nueva URL en Colab o usá Gemini Integrado.`
+          : err instanceof Error
+            ? err.message
+            : 'URL de Ollama/Colab inválida.',
+      };
+    }
+
+    const isTunnel = isTunnelHost(validatedBase.hostname);
+    const originRoot = `${validatedBase.protocol}//${validatedBase.host}`;
+
+    if (isOpenRouterUrl(validatedBase)) {
+      return {
+        ok: true,
+        reachable: true,
+        isTunnel: false,
+        baseUrl: OPENROUTER_API_BASE_URL,
+        configuredModel: configuredModel || DEFAULT_OPENROUTER_MODEL,
+        envConfiguredModel,
+        modelExists: true,
+        matchedModel: configuredModel || DEFAULT_OPENROUTER_MODEL,
+        availableModels: [DEFAULT_OPENROUTER_MODEL],
+        alertSeverity: 'ok' as const,
+        alertMessage: 'OpenRouter activo (no usa /api/tags de Ollama).',
+      };
+    }
+
+    let availableModels: string[] = [];
+    let reachable = false;
+    let upstreamStatus = 0;
+
+    try {
+      const tagsRes = await fetch(`${originRoot}/api/tags`, {
+        headers: buildTunnelHeaders(),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      upstreamStatus = tagsRes.status;
+
+      if (tagsRes.status === 530) {
+        return {
+          ok: false,
+          reachable: false,
+          isTunnel,
+          baseUrl: originRoot,
+          configuredModel,
+          envConfiguredModel,
+          modelExists: false,
+          matchedModel: null,
+          availableModels: [],
+          alertSeverity: 'error' as const,
+          alertMessage:
+            'El túnel de Google Colab / Cloudflare está desconectado o expiró (HTTP 530 / error 1033). Generá una nueva URL en Colab/VPS o usá Gemini Integrado.',
+        };
+      }
+
+      const contentType = tagsRes.headers.get('content-type') || '';
+      if (tagsRes.ok && contentType.includes('json')) {
+        reachable = true;
+        const data = (await tagsRes.json()) as {
+          models?: Array<{ name?: string; model?: string }>;
+        };
+        availableModels = (data.models || [])
+          .map((m) => (m.name || m.model || '').trim())
+          .filter(Boolean);
+      } else if (tagsRes.status === 404) {
+        const v1Url = rawBase.endsWith('/v1')
+          ? `${rawBase.replace(/\/+$/, '')}/models`
+          : `${originRoot}/v1/models`;
+        const v1Res = await fetch(v1Url, {
+          headers: buildTunnelHeaders(),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (v1Res.ok && (v1Res.headers.get('content-type') || '').includes('json')) {
+          reachable = true;
+          const v1Data = (await v1Res.json()) as { data?: Array<{ id?: string }> };
+          availableModels = (v1Data.data || [])
+            .map((m) => (m.id || '').trim())
+            .filter(Boolean);
+        }
+      } else if (contentType.includes('text/html')) {
+        const htmlTxt = await tagsRes.text().catch(() => '');
+        return {
+          ok: false,
+          reachable: false,
+          isTunnel,
+          baseUrl: originRoot,
+          configuredModel,
+          envConfiguredModel,
+          modelExists: false,
+          matchedModel: null,
+          availableModels: [],
+          alertSeverity: 'error' as const,
+          alertMessage: formatUpstreamChatError(tagsRes.status, htmlTxt),
+        };
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Error de red';
+      return {
+        ok: false,
+        reachable: false,
+        isTunnel,
+        baseUrl: originRoot,
+        configuredModel,
+        envConfiguredModel,
+        modelExists: false,
+        matchedModel: null,
+        availableModels: [],
+        alertSeverity: 'error' as const,
+        alertMessage: isTunnel
+          ? `No se pudo conectar al túnel de Colab/Ollama (${originRoot}): ${errMsg}. Verificá que la celda de Colab y el túnel estén activos.`
+          : `No se pudo conectar a /api/tags de Ollama en ${originRoot} (${errMsg}).`,
+      };
+    }
+
+    if (!reachable) {
+      return {
+        ok: false,
+        reachable: false,
+        isTunnel,
+        baseUrl: originRoot,
+        configuredModel,
+        envConfiguredModel,
+        modelExists: false,
+        matchedModel: null,
+        availableModels: [],
+        alertSeverity: 'error' as const,
+        alertMessage: `Ollama/Colab en ${originRoot} respondió HTTP ${upstreamStatus || 502} en /api/tags.`,
+      };
+    }
+
+    if (availableModels.length === 0) {
+      return {
+        ok: false,
+        reachable: true,
+        isTunnel,
+        baseUrl: originRoot,
+        configuredModel,
+        envConfiguredModel,
+        modelExists: false,
+        matchedModel: null,
+        availableModels: [],
+        alertSeverity: 'warning' as const,
+        alertMessage: `Ollama respondió en ${originRoot}, pero /api/tags devolvió 0 modelos descargados. Ejecutá "ollama pull <modelo>" primero.`,
+      };
+    }
+
+    if (!configuredModel) {
+      return {
+        ok: false,
+        reachable: true,
+        isTunnel,
+        baseUrl: originRoot,
+        configuredModel: '',
+        envConfiguredModel,
+        modelExists: false,
+        matchedModel: null,
+        availableModels,
+        alertSeverity: 'warning' as const,
+        alertMessage: `No hay modelo configurado (CUSTOM_CHAT_MODEL vacío). Disponibles en /api/tags: ${availableModels.join(', ')}.`,
+      };
+    }
+
+    const reqLower = configuredModel.toLowerCase();
+    const exactMatch = availableModels.find((m) => m.toLowerCase() === reqLower);
+    const baseTagMatches = availableModels.filter(
+      (m) => m.toLowerCase().split(':')[0] === reqLower.split(':')[0]
+    );
+    const matchedModel =
+      exactMatch ||
+      (!configuredModel.includes(':') && baseTagMatches.length === 1
+        ? baseTagMatches[0]
+        : null);
+
+    if (!matchedModel) {
+      return {
+        ok: false,
+        reachable: true,
+        isTunnel,
+        baseUrl: originRoot,
+        configuredModel,
+        envConfiguredModel,
+        modelExists: false,
+        matchedModel: null,
+        availableModels,
+        alertSeverity: 'error' as const,
+        alertMessage: `⚠️ Alerta: El modelo "${configuredModel}" no existe en /api/tags de Ollama (${originRoot}). Modelos disponibles: ${availableModels.join(', ')}.`,
+      };
+    }
+
+    return {
+      ok: true,
+      reachable: true,
+      isTunnel,
+      baseUrl: originRoot,
+      configuredModel,
+      envConfiguredModel,
+      modelExists: true,
+      matchedModel,
+      availableModels,
+      alertSeverity: 'ok' as const,
+      alertMessage: `✓ Modelo "${matchedModel}" verificado en /api/tags (${availableModels.length} disponible(s)).`,
+    };
+  }
+
+  app.get('/api/chat/validate-model', async (req: Request, res: Response) => {
+    const baseUrl =
+      typeof req.query.baseUrl === 'string' ? req.query.baseUrl : undefined;
+    const model =
+      typeof req.query.model === 'string' ? req.query.model : undefined;
+    const result = await validateOllamaModelAvailability({ baseUrl, model });
+    res.json(result);
+  });
+
+  app.post('/api/chat/validate-model', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { baseUrl?: string; model?: string };
+    const result = await validateOllamaModelAvailability({
+      baseUrl: body.baseUrl,
+      model: body.model,
+    });
+    res.json(result);
+  });
+
   app.get('/api/config', async (_req: Request, res: Response) => {
     const chatterboxUrl = getConfiguredChatterboxUrl();
     const rawChatUrl = process.env.CUSTOM_CHAT_BASE_URL?.trim() || 'http://127.0.0.1:11434';
@@ -3432,33 +3993,36 @@ async function startServer(): Promise<void> {
     const studioConfig = readAndMigrateOllamaConfig(ollamaConfigFile);
     const hasGeminiKey = Boolean(getGeminiClient());
     const hasOpenRouterKey = Boolean(getOpenRouterApiKey());
+    const envCustomChatModel = process.env.CUSTOM_CHAT_MODEL?.trim() || '';
 
     let ollamaReachable = false;
     let installedOllamaModels: string[] = [];
-    if (!isOpenRouterUrl(new URL(customChatUrl.startsWith('http') ? customChatUrl : 'http://127.0.0.1:11434'))) {
-      try {
-        const originRoot = new URL(customChatUrl).origin;
-        const probeRes = await fetch(`${originRoot}/api/tags`, {
-          signal: AbortSignal.timeout(650),
-        });
-        if (probeRes.ok) {
-          ollamaReachable = true;
-          const tagsJson = (await probeRes.json().catch(() => ({}))) as {
-            models?: Array<{ name?: string; model?: string }>;
-          };
-          installedOllamaModels = (tagsJson.models || [])
-            .map((m) => (m.name || m.model || '').trim())
-            .filter(Boolean);
+    let customChatModelValid: boolean | null = null;
+    let customChatModelAlert: string | null = null;
+
+    if (!safeIsOpenRouterUrl(customChatUrl)) {
+      const validation = await validateOllamaModelAvailability({
+        baseUrl: customChatUrl,
+        model: envCustomChatModel || studioConfig.active_model || undefined,
+        timeoutMs: 800,
+      });
+      ollamaReachable = validation.reachable;
+      installedOllamaModels = validation.availableModels;
+      if (validation.reachable) {
+        customChatModelValid = validation.modelExists;
+        if (!validation.modelExists) {
+          customChatModelAlert = validation.alertMessage;
         }
-      } catch {
-        ollamaReachable = false;
+      } else if (envCustomChatModel && validation.isTunnel) {
+        customChatModelValid = false;
+        customChatModelAlert = validation.alertMessage;
       }
     }
 
     const recommendedChatProvider: 'gemini' | 'custom' =
       ollamaReachable && installedOllamaModels.length > 0
         ? 'custom'
-        : hasOpenRouterKey && isOpenRouterUrl(new URL(customChatUrl.startsWith('http') ? customChatUrl : 'http://127.0.0.1:11434'))
+        : hasOpenRouterKey && safeIsOpenRouterUrl(customChatUrl)
           ? 'custom'
           : hasGeminiKey
             ? 'gemini'
@@ -3482,16 +4046,20 @@ async function startServer(): Promise<void> {
       hasTtsApiKey: Boolean(process.env.TTS_API_KEY?.trim()),
       defaultTtsEngine: getDefaultTtsEngine(),
       defaultTtsEndpoint: chatterboxUrl,
+      defaultImageEndpointUrl: (process.env.IMAGE_ENDPOINT_URL || '').trim(),
       defaultChatProvider: recommendedChatProvider,
       defaultCustomBaseUrl: customChatUrl,
       defaultCustomModel:
         (ollamaReachable && installedOllamaModels.length > 0 && !installedOllamaModels.includes(studioConfig.active_model))
           ? installedOllamaModels[0]
-          : studioConfig.active_model || process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored',
+          : studioConfig.active_model || envCustomChatModel || 'qwen-uncensored',
       ollamaReachable,
       installedOllamaModels,
       recommendedChatProvider,
       recommendedChatModel,
+      envCustomChatModel,
+      customChatModelValid,
+      customChatModelAlert,
       activePort: PORT,
       buildMode: IS_PROD ? 'production' : 'development',
       buildTag: 'broadcast-v2',
@@ -3632,6 +4200,7 @@ async function startServer(): Promise<void> {
 
     try {
       const tagsRes = await fetch(`${originRoot}/api/tags`, {
+        headers: buildTunnelHeaders(),
         signal: AbortSignal.timeout(6000),
       });
       if (!tagsRes.ok) {
@@ -3883,7 +4452,7 @@ async function startServer(): Promise<void> {
     const apiKey = isOpenRouter
       ? getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim() || ''
       : process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = buildTunnelHeaders();
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
     const discovered = new Set<string>();
@@ -4021,12 +4590,19 @@ async function startServer(): Promise<void> {
         });
         return;
       }
-      for (const candidate of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+      for (const candidate of [
+        'gemini-3.1-flash-lite',
+        'gemini-4-hydrogen',
+        'gemini-3.5-flash-lite',
+      ]) {
         const started = Date.now();
         try {
           const resp = await ai.models.generateContent({
             model: candidate,
             contents: [{ role: 'user', parts: [{ text: 'Responde solo: OK' }] }],
+            config: {
+              abortSignal: AbortSignal.timeout(10000),
+            },
           });
           const sample = (resp.text || '').trim();
           const latencyMs = Date.now() - started;
@@ -4242,9 +4818,9 @@ async function startServer(): Promise<void> {
       const originRoot = `${targetUrlObj.protocol}//${targetUrlObj.host}`;
       const baseClean = targetUrlObj.toString().replace(/\/+$/, '');
       const apiKey = process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
-      const headers: Record<string, string> = {
+      const headers: Record<string, string> = buildTunnelHeaders({
         'Content-Type': 'application/json',
-      };
+      });
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
       let ollamaModels: Array<{ name: string; size: number }> = [];
@@ -4580,7 +5156,7 @@ async function startServer(): Promise<void> {
 
     const baseStr = (body.customBaseUrl || '').trim();
     const isSmallLocalLlm =
-      !isOpenRouterUrl(new URL(baseStr.startsWith('http') ? baseStr : 'http://127.0.0.1:11434')) &&
+      !safeIsOpenRouterUrl(baseStr) &&
       /1b|1\.5b|2b|3b|tiny|mini|llama3\.2/i.test(body.model || '');
 
     const systemInstruction = buildSystemInstruction(body, isSmallLocalLlm);

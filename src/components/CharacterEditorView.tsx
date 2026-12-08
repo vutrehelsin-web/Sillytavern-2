@@ -9,6 +9,7 @@ import {
   Upload,
   UserCheck,
   Volume2,
+  Wand2,
 } from 'lucide-react';
 import type {
   CharacterCard,
@@ -39,6 +40,8 @@ interface CharacterEditorViewProps {
   onRefreshWavVoices: () => Promise<void>;
   onUpdateUserPersona: (patch: Partial<UserPersona>) => void;
   onTestCharacterVoice: (character: CharacterCard) => void;
+  generatingPortrait?: boolean;
+  onGeneratePortrait?: (character: CharacterCard) => Promise<string | void>;
 }
 
 export function CharacterEditorView({
@@ -55,6 +58,8 @@ export function CharacterEditorView({
   onRefreshWavVoices,
   onUpdateUserPersona,
   onTestCharacterVoice,
+  generatingPortrait = false,
+  onGeneratePortrait,
 }: CharacterEditorViewProps) {
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const wavInputRef = useRef<HTMLInputElement | null>(null);
@@ -437,16 +442,43 @@ export function CharacterEditorView({
                     e.target.value = '';
                   }}
                 />
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
                   <button
                     type="button"
-                    disabled={uploadingCharAvatar}
+                    disabled={uploadingCharAvatar || generatingPortrait}
                     onClick={() => charAvatarInputRef.current?.click()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer disabled:opacity-50"
                   >
                     <Camera className="w-3.5 h-3.5" />
                     <span>{uploadingCharAvatar ? 'Subiendo...' : 'Subir foto'}</span>
                   </button>
+                  {onGeneratePortrait && (
+                    <button
+                      type="button"
+                      disabled={generatingPortrait || uploadingCharAvatar}
+                      onClick={() => {
+                        setAvatarError(null);
+                        void onGeneratePortrait(character).catch((err) => {
+                          setAvatarError(
+                            err instanceof Error
+                              ? err.message
+                              : 'No se pudo generar el retrato.'
+                          );
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 cursor-pointer disabled:opacity-50"
+                      title="Generar close-up portrait con Automatic1111 o Gemini"
+                    >
+                      {generatingPortrait ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Wand2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {generatingPortrait ? 'Generando...' : 'Generar retrato'}
+                      </span>
+                    </button>
+                  )}
                   {character.avatar && (
                     <button
                       type="button"

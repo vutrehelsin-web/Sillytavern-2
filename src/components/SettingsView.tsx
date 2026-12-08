@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Cpu,
   Download,
   FileJson,
+  Image as ImageIcon,
   Loader2,
   Play,
   RotateCcw,
@@ -16,12 +18,16 @@ import type {
   AutodetectChatResponse,
   CharacterCard,
   ChatModelConfig,
+  ImageGenConfig,
+  ImageGenSource,
+  ModelValidationResult,
   ServerConfigInfo,
   TtsConfig,
 } from '../types/tavern';
 import {
   CAMI_POST_HISTORY_NOTE,
   CAMI_ROLEPLAY_SYSTEM_PROMPT,
+  DEFAULT_IMAGE_GEN_CONFIG,
   ELEVENLABS_PRESET_VOICES,
   PRESET_VOICES,
 } from '../data/presets';
@@ -37,11 +43,13 @@ import { apiFetch } from '../utils/telegram';
 interface SettingsViewProps {
   ttsConfig: TtsConfig;
   chatConfig: ChatModelConfig;
+  imageConfig: ImageGenConfig;
   serverInfo: ServerConfigInfo | null;
   activeCharacter: CharacterCard;
   unifiedJsonPreview: string;
   onChangeTtsConfig: (patch: Partial<TtsConfig>) => void;
   onChangeChatConfig: (patch: Partial<ChatModelConfig>) => void;
+  onChangeImageConfig: (patch: Partial<ImageGenConfig>) => void;
   onExportUnifiedJson: () => void;
   onImportUnifiedJson: (rawJson: string) => void;
   onResetFromZero: () => Promise<void>;
@@ -53,11 +61,13 @@ interface SettingsViewProps {
 export function SettingsView({
   ttsConfig,
   chatConfig,
+  imageConfig,
   serverInfo,
   activeCharacter,
   unifiedJsonPreview,
   onChangeTtsConfig,
   onChangeChatConfig,
+  onChangeImageConfig,
   onExportUnifiedJson,
   onImportUnifiedJson,
   onResetFromZero,
@@ -85,6 +95,8 @@ export function SettingsView({
   const [detectedModels, setDetectedModels] = useState<string[]>([]);
   const [detectingModels, setDetectingModels] = useState(false);
   const [modelDetectError, setModelDetectError] = useState<string | null>(null);
+  const [modelValidation, setModelValidation] = useState<ModelValidationResult | null>(null);
+  const [validatingModel, setValidatingModel] = useState(false);
   const [autodetectResult, setAutodetectResult] = useState<AutodetectChatResponse | null>(null);
   const [autodetectError, setAutodetectError] = useState<string | null>(null);
   const [showFailedProbes, setShowFailedProbes] = useState(false);
@@ -92,6 +104,12 @@ export function SettingsView({
   const [chatTestResult, setChatTestResult] = useState<{
     ok: boolean;
     message: string;
+  } | null>(null);
+  const [testingImage, setTestingImage] = useState(false);
+  const [imageTestResult, setImageTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    models?: string[];
   } | null>(null);
 
   const [detectingTts, setDetectingTts] = useState(false);
@@ -185,6 +203,46 @@ export function SettingsView({
     }
   };
 
+  const handleValidateOllamaModel = async (
+    overrideBaseUrl?: string,
+    overrideModel?: string
+  ): Promise<ModelValidationResult | null> => {
+    const base = normalizeChatBaseUrl(
+      overrideBaseUrl?.trim() ||
+        chatConfig.customBaseUrl.trim() ||
+        serverInfo?.defaultCustomBaseUrl ||
+        'http://127.0.0.1:11434'
+    );
+    const targetModel = (
+      overrideModel ??
+      (chatConfig.customModel.trim() || serverInfo?.envCustomChatModel || '')
+    ).trim();
+
+    setValidatingModel(true);
+    try {
+      const res = await apiFetch('/api/chat/validate-model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: base,
+          model: targetModel,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as ModelValidationResult | null;
+      if (data) {
+        setModelValidation(data);
+        if (data.availableModels.length > 0) {
+          setDetectedModels(data.availableModels);
+        }
+      }
+      return data;
+    } catch {
+      return null;
+    } finally {
+      setValidatingModel(false);
+    }
+  };
+
   const handleDetectOllamaModels = async (overrideBaseUrl?: string) => {
     const base = normalizeChatBaseUrl(
       overrideBaseUrl?.trim() ||
@@ -208,16 +266,19 @@ export function SettingsView({
       }
       const list = Array.isArray(data.models) ? data.models : [];
       setDetectedModels(list);
+      if (!isOpenRouterEndpoint(base)) {
+        await handleValidateOllamaModel(base);
+      }
       if (list.length === 0) {
         setModelDetectError(
-          `Conexión a ${base} sin modelos devueltos. Verifica el endpoint y las credenciales.`
+          `Conexión a ${base} sin modelos devueltos. Verifica el endpoint / túnel de Colab y que Ollama esté activo.`
         );
       } else {
         const current = chatConfig.customModel.trim();
         const isOR = isOpenRouterEndpoint(base);
         const currentValidForTarget = isOR
           ? current.includes('/') && current !== 'qwen-uncensored'
-          : list.includes(current);
+          : list.some((m) => m.toLowerCase() === current.toLowerCase());
 
         if (!current || !currentValidForTarget) {
           const preferred =
@@ -237,6 +298,15 @@ export function SettingsView({
     }
   };
 
+  const handleUseGeminiIntegrado = () => {
+    onChangeChatConfig({
+      provider: 'gemini',
+      geminiModel: chatConfig.geminiModel || 'gemini-4-hydrogen',
+    });
+    setModelDetectError(null);
+    setChatTestResult(null);
+  };
+
   const handleUseLocalOllama = () => {
     const localUrl = 'http://127.0.0.1:11434';
     const currentLooksRemote =
@@ -248,6 +318,7 @@ export function SettingsView({
       customBaseUrl: localUrl,
       ...(currentLooksRemote ? { customModel: '' } : {}),
     });
+    setChatTestResult(null);
     void handleDetectOllamaModels(localUrl);
   };
 
@@ -258,6 +329,7 @@ export function SettingsView({
       customModel: DEFAULT_OPENROUTER_MODEL,
       openrouterPreset: 'roly-prosa-gema',
     });
+    setModelValidation(null);
     setModelDetectError(null);
     setChatTestResult(null);
   };
@@ -274,7 +346,7 @@ export function SettingsView({
         setDetectedModels(result.working.map((w) => w.model));
         setChatTestResult({
           ok: true,
-          message: `Autodetectado: ${result.recommended?.model} (${result.recommended?.latencyMs} ms). ${result.recommended?.sample ? `Respuesta: "${result.recommended.sample}"` : ''}`,
+          message: `Autodetectado: ${result.recommended?.providerLabel} · ${result.recommended?.model} (${result.recommended?.latencyMs} ms). ${result.recommended?.sample ? `Respuesta: "${result.recommended.sample}"` : ''}`,
         });
       } else {
         setChatTestResult({
@@ -289,25 +361,36 @@ export function SettingsView({
     }
   };
 
-  const usingOpenRouter = isOpenRouterEndpoint(chatConfig.customBaseUrl);
+  const usingGemini = chatConfig.provider === 'gemini';
+  const usingOpenRouter = !usingGemini && isOpenRouterEndpoint(chatConfig.customBaseUrl);
 
   const handleTestChatConnection = async () => {
     setTestingChat(true);
     setChatTestResult(null);
     try {
       const customBaseUrl = normalizeChatBaseUrl(chatConfig.customBaseUrl);
-      const modelName =
-        chatConfig.customModel.trim() ||
-        (isOpenRouterEndpoint(customBaseUrl)
-          ? DEFAULT_OPENROUTER_MODEL
-          : 'qwen-uncensored');
+      const modelName = usingGemini
+        ? chatConfig.geminiModel || 'gemini-4-hydrogen'
+        : chatConfig.customModel.trim() ||
+          (isOpenRouterEndpoint(customBaseUrl)
+            ? DEFAULT_OPENROUTER_MODEL
+            : serverInfo?.envCustomChatModel || 'qwen-uncensored');
+
+      if (!usingGemini && !isOpenRouterEndpoint(customBaseUrl)) {
+        const validation = await handleValidateOllamaModel(customBaseUrl, modelName);
+        if (validation && !validation.ok) {
+          throw new Error(validation.alertMessage);
+        }
+      }
+
       const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          provider: 'custom',
+          provider: chatConfig.provider,
           model: modelName,
           customBaseUrl,
+          allowFallback: false,
           openrouterPreset: chatConfig.openrouterPreset,
           temperature: chatConfig.temperature,
           maxTokens: 120,
@@ -354,6 +437,48 @@ export function SettingsView({
       });
     } finally {
       setTestingChat(false);
+    }
+  };
+
+  const handleTestAutomatic1111 = async () => {
+    setTestingImage(true);
+    setImageTestResult(null);
+    try {
+      const targetUrl =
+        imageConfig.endpointUrl.trim() || serverInfo?.defaultImageEndpointUrl || '';
+      const res = await apiFetch('/api/photos/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpointUrl: targetUrl }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        modelsCount?: number;
+        models?: string[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const list = Array.isArray(data.models) ? data.models : [];
+      setImageTestResult({
+        ok: true,
+        message:
+          list.length > 0
+            ? `Automatic1111 conectado (200 OK). Modelos SD detectados: ${list.length}.`
+            : 'Automatic1111 respondió 200 OK en /sdapi/v1/sd-models.',
+        models: list,
+      });
+    } catch (err) {
+      setImageTestResult({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo conectar a Automatic1111.',
+      });
+    } finally {
+      setTestingImage(false);
     }
   };
 
@@ -853,19 +978,25 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Chat Model Configuration (Ollama local u OpenRouter) */}
+        {/* Chat Model Configuration (Gemini Integrado, Ollama / Google Colab u OpenRouter) */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <Cpu className="w-4 h-4 text-amber-400" />
               <span>
-                {usingOpenRouter
-                  ? 'Modelo de Chat · OpenRouter'
-                  : 'Modelo de Chat · Ollama directo'}
+                {usingGemini
+                  ? 'Modelo de Chat · Gemini Integrado'
+                  : usingOpenRouter
+                    ? 'Modelo de Chat · OpenRouter'
+                    : 'Modelo de Chat · Ollama / Google Colab'}
               </span>
             </div>
             <span className="text-xs font-mono-tabular text-emerald-300">
-              {usingOpenRouter ? OPENROUTER_API_BASE_URL : 'http://127.0.0.1:11434'}
+              {usingGemini
+                ? chatConfig.geminiModel
+                : usingOpenRouter
+                  ? OPENROUTER_API_BASE_URL
+                  : normalizeChatBaseUrl(chatConfig.customBaseUrl)}
             </span>
           </div>
 
@@ -875,7 +1006,7 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={() => void handleRunAutodetect()}
-                  disabled={autodetectingModel || detectingModels}
+                  disabled={autodetectingModel || detectingModels || validatingModel}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
                 >
                   {autodetectingModel ? (
@@ -890,30 +1021,108 @@ export function SettingsView({
               )}
               <button
                 type="button"
-                onClick={handleUseLocalOllama}
-                className="px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                onClick={handleUseGeminiIntegrado}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
+                  usingGemini
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+                }`}
               >
-                Usar Ollama directo (http://127.0.0.1:11434)
+                Usar Gemini Integrado (200 OK)
+              </button>
+              <button
+                type="button"
+                onClick={handleUseLocalOllama}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
+                  !usingGemini && !usingOpenRouter
+                    ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-500'
+                }`}
+              >
+                Usar Ollama / Colab
               </button>
               <button
                 type="button"
                 onClick={handleUseOpenRouterGemma}
-                className="px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
+                  usingOpenRouter
+                    ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                    : 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                }`}
               >
                 Usar OpenRouter ({DEFAULT_OPENROUTER_MODEL})
               </button>
-              <button
-                type="button"
-                onClick={() => void handleDetectOllamaModels()}
-                disabled={detectingModels || autodetectingModel}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 disabled:opacity-50 cursor-pointer"
-              >
-                {detectingModels && <Loader2 className="w-3 h-3 animate-spin" />}
-                <span>
-                  {usingOpenRouter ? 'Listar modelos OpenRouter' : 'Detectar modelos en Ollama'}
-                </span>
-              </button>
+              {!usingGemini && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleDetectOllamaModels()}
+                    disabled={detectingModels || autodetectingModel || validatingModel}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 disabled:opacity-50 cursor-pointer"
+                  >
+                    {detectingModels && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>
+                      {usingOpenRouter ? 'Listar modelos OpenRouter' : 'Listar /api/tags'}
+                    </span>
+                  </button>
+                  {!usingOpenRouter && (
+                    <button
+                      type="button"
+                      onClick={() => void handleValidateOllamaModel()}
+                      disabled={validatingModel || detectingModels || autodetectingModel}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      {validatingModel && <Loader2 className="w-3 h-3 animate-spin" />}
+                      <span>Validar modelo (/api/tags)</span>
+                    </button>
+                  )}
+                </>
+              )}
             </div>
+
+            {/* Alert from server /api/config or explicit /api/chat/validate-model */}
+            {!usingGemini && !usingOpenRouter && (modelValidation || serverInfo?.customChatModelAlert) && (
+              <div
+                className={`rounded-lg border px-4 py-3 text-xs space-y-2 ${
+                  modelValidation
+                    ? modelValidation.alertSeverity === 'ok'
+                      ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
+                      : modelValidation.alertSeverity === 'warning'
+                        ? 'border-amber-700/70 bg-amber-950/35 text-amber-200'
+                        : 'border-red-800/80 bg-red-950/45 text-red-200'
+                    : 'border-red-800/80 bg-red-950/45 text-red-200'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <p className="break-words">
+                    {modelValidation?.alertMessage || serverInfo?.customChatModelAlert}
+                  </p>
+                </div>
+                {modelValidation &&
+                  !modelValidation.modelExists &&
+                  modelValidation.availableModels.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[11px] text-slate-300">
+                        Elegir modelo válido de /api/tags:
+                      </span>
+                      {modelValidation.availableModels.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            onChangeChatConfig({ provider: 'custom', customModel: m });
+                            void handleValidateOllamaModel(chatConfig.customBaseUrl, m);
+                          }}
+                          className="px-2 py-0.5 text-[11px] font-mono-tabular rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
+                        >
+                          Usar {m}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+              </div>
+            )}
 
             {autodetectError && (
               <div className="rounded-lg border border-red-800/70 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-200">
@@ -947,21 +1156,35 @@ export function SettingsView({
                 {autodetectResult.working.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {autodetectResult.working.map((w) => {
-                      const active =
-                        chatConfig.customModel === w.model &&
-                        normalizeChatBaseUrl(chatConfig.customBaseUrl) ===
-                          normalizeChatBaseUrl(w.baseUrl);
+                      const isGeminiProbe = w.provider === 'gemini' || w.providerLabel === 'Gemini' || w.baseUrl === 'gemini';
+                      const active = isGeminiProbe
+                        ? chatConfig.provider === 'gemini' && chatConfig.geminiModel === w.model
+                        : chatConfig.provider === 'custom' &&
+                          chatConfig.customModel === w.model &&
+                          normalizeChatBaseUrl(chatConfig.customBaseUrl) ===
+                            normalizeChatBaseUrl(w.baseUrl);
                       return (
                         <button
                           key={`${w.baseUrl}::${w.model}`}
                           type="button"
-                          onClick={() =>
-                            onChangeChatConfig({
-                              provider: 'custom',
-                              customBaseUrl: normalizeChatBaseUrl(w.baseUrl),
-                              customModel: w.model,
-                            })
-                          }
+                          onClick={() => {
+                            if (isGeminiProbe) {
+                              onChangeChatConfig({
+                                provider: 'gemini',
+                                geminiModel:
+                                  w.model === 'gemini-3.1-flash-lite' ||
+                                  w.model === 'gemini-3.5-flash-lite'
+                                    ? w.model
+                                    : 'gemini-4-hydrogen',
+                              });
+                            } else {
+                              onChangeChatConfig({
+                                provider: 'custom',
+                                customBaseUrl: normalizeChatBaseUrl(w.baseUrl),
+                                customModel: w.model,
+                              });
+                            }
+                          }}
                           className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
                             active
                               ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-semibold'
@@ -978,7 +1201,7 @@ export function SettingsView({
                 {showFailedProbes && autodetectResult.failed.length > 0 && (
                   <div className="max-h-36 overflow-y-auto rounded bg-[#0d1117]/90 border border-slate-800 p-2.5 space-y-1 font-mono-tabular text-[11px] text-slate-400">
                     {autodetectResult.failed.map((f, idx) => (
-                      <div key={`${f.model}-${idx}`} className="truncate">
+                      <div key={`${f.model}-${idx}`} className="break-words">
                         <span className="text-red-300">✕ {f.model}</span> — {f.error}
                       </div>
                     ))}
@@ -987,117 +1210,167 @@ export function SettingsView({
               </div>
             )}
 
-            {usingOpenRouter && (
-              <p
-                className={`text-xs rounded-lg px-3 py-2 border ${
-                  serverInfo?.hasOpenRouterKey
-                    ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
-                    : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
-                }`}
-              >
-                {serverInfo?.hasOpenRouterKey ? (
-                  <>
-                    <span className="font-mono-tabular font-semibold">OPENROUTER_API_KEY</span>{' '}
-                    vinculada en el servidor. Listo para probar conexión o chatear.
-                  </>
-                ) : (
-                  <>
-                    Falta <span className="font-mono-tabular">OPENROUTER_API_KEY</span> en el archivo{' '}
-                    <span className="font-mono-tabular">.env</span> del servidor para autenticar OpenRouter.
-                  </>
+            {usingGemini ? (
+              <div className="space-y-3">
+                <p
+                  className={`text-xs rounded-lg px-3 py-2 border ${
+                    serverInfo?.hasGeminiKey
+                      ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
+                      : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
+                  }`}
+                >
+                  {serverInfo?.hasGeminiKey
+                    ? 'GEMINI_API_KEY activa en el servidor. Listo para responder 200 OK sin depender de Ollama o túneles temporales.'
+                    : 'Falta GEMINI_API_KEY en el servidor.'}
+                </p>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Modelo de Gemini Integrado
+                  </label>
+                  <select
+                    value={chatConfig.geminiModel || 'gemini-4-hydrogen'}
+                    onChange={(e) =>
+                      onChangeChatConfig({
+                        provider: 'gemini',
+                        geminiModel:
+                          e.target.value === 'gemini-3.1-flash-lite' ||
+                          e.target.value === 'gemini-3.5-flash-lite'
+                            ? e.target.value
+                            : 'gemini-4-hydrogen',
+                      })
+                    }
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="gemini-4-hydrogen">gemini-4-hydrogen (Recomendado)</option>
+                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Rápido / Lite)</option>
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Alta disponibilidad)</option>
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <>
+                {usingOpenRouter && (
+                  <p
+                    className={`text-xs rounded-lg px-3 py-2 border ${
+                      serverInfo?.hasOpenRouterKey
+                        ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
+                        : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
+                    }`}
+                  >
+                    {serverInfo?.hasOpenRouterKey ? (
+                      <>
+                        <span className="font-mono-tabular font-semibold">OPENROUTER_API_KEY</span>{' '}
+                        vinculada en el servidor. Listo para probar conexión o chatear.
+                      </>
+                    ) : (
+                      <>
+                        Falta <span className="font-mono-tabular">OPENROUTER_API_KEY</span> en el archivo{' '}
+                        <span className="font-mono-tabular">.env</span> del servidor para autenticar OpenRouter.
+                      </>
+                    )}
+                  </p>
                 )}
-              </p>
-            )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint directo de Ollama'}
-                </label>
-                <input
-                  type="url"
-                  value={chatConfig.customBaseUrl}
-                  onChange={(e) =>
-                    onChangeChatConfig({
-                      provider: 'custom',
-                      customBaseUrl: e.target.value,
-                    })
-                  }
-                  placeholder="http://127.0.0.1:11434"
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                />
-              </div>
+                {!usingOpenRouter && (
+                  <p className="text-xs text-slate-400">
+                    Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama local o la URL de túnel de Google Colab (<span className="font-mono-tabular text-slate-300">https://...trycloudflare.com</span> / <span className="font-mono-tabular text-slate-300">ngrok</span>). Nota: las URLs rápidas de Colab cambian cuando se reinicia el cuaderno.
+                  </p>
+                )}
 
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Nombre exacto del modelo
-                </label>
-                <input
-                  type="text"
-                  value={chatConfig.customModel}
-                  onChange={(e) =>
-                    onChangeChatConfig({
-                      provider: 'custom',
-                      customModel: e.target.value,
-                    })
-                  }
-                  placeholder={
-                    usingOpenRouter
-                      ? DEFAULT_OPENROUTER_MODEL
-                      : serverInfo?.defaultCustomModel || 'qwen-uncensored'
-                  }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                />
-              </div>
-            </div>
-
-            {usingOpenRouter && (
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Preset opcional de OpenRouter (si el slug no existe en tu cuenta, se usa el modelo base automáticamente)
-                </label>
-                <input
-                  type="text"
-                  value={chatConfig.openrouterPreset || ''}
-                  onChange={(e) =>
-                    onChangeChatConfig({
-                      openrouterPreset: e.target.value,
-                    })
-                  }
-                  placeholder="roly-prosa-gema"
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                />
-              </div>
-            )}
-
-            {detectedModels.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs text-slate-400">
-                  Modelos detectados (clic para elegir):
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {detectedModels.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() =>
-                        onChangeChatConfig({ provider: 'custom', customModel: m })
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama o Google Colab'}
+                    </label>
+                    <input
+                      type="url"
+                      value={chatConfig.customBaseUrl}
+                      onChange={(e) =>
+                        onChangeChatConfig({
+                          provider: 'custom',
+                          customBaseUrl: e.target.value,
+                        })
                       }
-                      className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
-                        chatConfig.customModel === m
-                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
-                          : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+                      placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
 
-            {modelDetectError && (
-              <p className="text-xs text-amber-300">{modelDetectError}</p>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Nombre exacto del modelo (verificado en /api/tags)
+                    </label>
+                    <input
+                      type="text"
+                      value={chatConfig.customModel}
+                      onChange={(e) =>
+                        onChangeChatConfig({
+                          provider: 'custom',
+                          customModel: e.target.value,
+                        })
+                      }
+                      placeholder={
+                        usingOpenRouter
+                          ? DEFAULT_OPENROUTER_MODEL
+                          : serverInfo?.envCustomChatModel || serverInfo?.defaultCustomModel || 'llama3.2:3b'
+                      }
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+
+                {usingOpenRouter && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Preset opcional de OpenRouter (si el slug no existe en tu cuenta, se usa el modelo base automáticamente)
+                    </label>
+                    <input
+                      type="text"
+                      value={chatConfig.openrouterPreset || ''}
+                      onChange={(e) =>
+                        onChangeChatConfig({
+                          openrouterPreset: e.target.value,
+                        })
+                      }
+                      placeholder="roly-prosa-gema"
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                )}
+
+                {detectedModels.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs text-slate-400">
+                      Modelos disponibles en /api/tags (clic para elegir):
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {detectedModels.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            onChangeChatConfig({ provider: 'custom', customModel: m });
+                            if (!usingOpenRouter) {
+                              void handleValidateOllamaModel(chatConfig.customBaseUrl, m);
+                            }
+                          }}
+                          className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
+                            chatConfig.customModel === m
+                              ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                              : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {modelDetectError && (
+                  <p className="text-xs text-amber-300">{modelDetectError}</p>
+                )}
+              </>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1123,10 +1396,10 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={() => void handleTestChatConnection()}
-                  disabled={testingChat}
+                  disabled={testingChat || validatingModel}
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
                 >
-                  {testingChat ? (
+                  {testingChat || validatingModel ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Play className="w-3.5 h-3.5" />
@@ -1134,9 +1407,11 @@ export function SettingsView({
                   <span>
                     {testingChat
                       ? 'Probando...'
-                      : usingOpenRouter
-                        ? 'Probar conexión con OpenRouter'
-                        : 'Probar conexión con Ollama'}
+                      : usingGemini
+                        ? 'Probar conexión con Gemini'
+                        : usingOpenRouter
+                          ? 'Probar conexión con OpenRouter'
+                          : 'Validar /api/tags y Probar conexión'}
                   </span>
                 </button>
               </div>
@@ -1144,7 +1419,7 @@ export function SettingsView({
 
             {chatTestResult && (
               <div
-                className={`rounded-lg border px-4 py-2.5 text-xs ${
+                className={`rounded-lg border px-4 py-2.5 text-xs break-words ${
                   chatTestResult.ok
                     ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
                     : 'border-red-800/70 bg-red-950/40 text-red-200'
@@ -1164,7 +1439,6 @@ export function SettingsView({
                 type="button"
                 onClick={() =>
                   onChangeChatConfig({
-                    provider: 'custom',
                     customBaseUrl:
                       normalizeChatBaseUrl(chatConfig.customBaseUrl) ||
                       'http://127.0.0.1:11434',
@@ -1206,9 +1480,37 @@ export function SettingsView({
 
           <div className="pt-3 border-t border-slate-800 flex flex-wrap gap-6 text-xs text-slate-300 font-mono-tabular">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>OLLAMA: http://127.0.0.1:11434</span>
+              <CheckCircle2
+                className={`w-3.5 h-3.5 ${
+                  serverInfo?.hasGeminiKey ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>GEMINI_API_KEY</span>
             </div>
+            <div className="flex items-center gap-2">
+              <CheckCircle2
+                className={`w-3.5 h-3.5 ${
+                  serverInfo?.ollamaReachable ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>
+                OLLAMA/COLAB: {serverInfo?.ollamaReachable ? 'CONECTADO' : 'SIN CONEXIÓN'}
+              </span>
+            </div>
+            {serverInfo?.envCustomChatModel && (
+              <div className="flex items-center gap-2">
+                <CheckCircle2
+                  className={`w-3.5 h-3.5 ${
+                    serverInfo.customChatModelValid === false
+                      ? 'text-red-400'
+                      : serverInfo.customChatModelValid === true
+                        ? 'text-emerald-400'
+                        : 'text-slate-500'
+                  }`}
+                />
+                <span>CUSTOM_CHAT_MODEL: {serverInfo.envCustomChatModel}</span>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <CheckCircle2
                 className={`w-3.5 h-3.5 ${
@@ -1242,6 +1544,213 @@ export function SettingsView({
                 </span>
               </div>
             )}
+          </div>
+        </section>
+
+        {/* Image Generation (Automatic1111 / Google Colab or Gemini) */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <ImageIcon className="w-4 h-4 text-amber-400" />
+              <span>Generación de Imágenes · Automatic1111 (Colab) / Gemini</span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeImageConfig({
+                  ...DEFAULT_IMAGE_GEN_CONFIG,
+                  endpointUrl: imageConfig.endpointUrl,
+                })
+              }
+              className="text-xs text-amber-400 hover:text-amber-300 cursor-pointer"
+            >
+              Restaurar preset realista (832×1216)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Fuente de generación
+              </label>
+              <select
+                value={imageConfig.source}
+                onChange={(e) =>
+                  onChangeImageConfig({
+                    source: e.target.value as ImageGenSource,
+                  })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="auto">Automático (Automatic1111 si hay URL, sino Gemini)</option>
+                <option value="automatic1111">Automatic1111 (Colab / Local /sdapi)</option>
+                <option value="gemini">Gemini Imagen integrado</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                URL de Automatic1111 (Notebook Colab / Local)
+              </label>
+              <input
+                type="url"
+                value={imageConfig.endpointUrl}
+                onChange={(e) =>
+                  onChangeImageConfig({ endpointUrl: e.target.value })
+                }
+                placeholder="https://....trycloudflare.com o http://127.0.0.1:7860"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={testingImage}
+              onClick={() => void handleTestAutomatic1111()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+            >
+              {testingImage ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Play className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {testingImage
+                  ? 'Probando Automatic1111...'
+                  : 'Probar Automatic1111 (/sdapi/v1/sd-models)'}
+              </span>
+            </button>
+            <span className="text-xs text-slate-400">
+              Primera imagen ~2 min (carga modelo en VRAM); luego 20-30 s. La URL de Colab cambia en cada sesión y no tiene auth (no la publiques).
+            </span>
+          </div>
+
+          {imageTestResult && (
+            <div
+              className={`rounded-lg border px-4 py-3 text-xs space-y-1.5 ${
+                imageTestResult.ok
+                  ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
+                  : 'border-red-800/70 bg-red-950/40 text-red-200'
+              }`}
+            >
+              <p>{imageTestResult.message}</p>
+              {imageTestResult.models && imageTestResult.models.length > 0 && (
+                <p className="font-mono-tabular text-[11px] text-emerald-300/90 break-words">
+                  Checkpoints: {imageTestResult.models.join(' · ')}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Ancho
+              </label>
+              <input
+                type="number"
+                min={256}
+                max={1536}
+                step={8}
+                value={imageConfig.width}
+                onChange={(e) =>
+                  onChangeImageConfig({ width: Number(e.target.value) || 832 })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Alto
+              </label>
+              <input
+                type="number"
+                min={256}
+                max={1536}
+                step={8}
+                value={imageConfig.height}
+                onChange={(e) =>
+                  onChangeImageConfig({ height: Number(e.target.value) || 1216 })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Steps
+              </label>
+              <input
+                type="number"
+                min={4}
+                max={80}
+                value={imageConfig.steps}
+                onChange={(e) =>
+                  onChangeImageConfig({ steps: Number(e.target.value) || 28 })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                CFG Scale
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                step={0.5}
+                value={imageConfig.cfgScale}
+                onChange={(e) =>
+                  onChangeImageConfig({ cfgScale: Number(e.target.value) || 6 })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Sampler
+              </label>
+              <input
+                type="text"
+                value={imageConfig.samplerName}
+                onChange={(e) =>
+                  onChangeImageConfig({ samplerName: e.target.value })
+                }
+                placeholder="DPM++ 2M Karras"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Style (se suma al prompt)
+              </label>
+              <textarea
+                rows={2}
+                value={imageConfig.stylePrompt}
+                onChange={(e) =>
+                  onChangeImageConfig({ stylePrompt: e.target.value })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Negative Prompt
+              </label>
+              <textarea
+                rows={2}
+                value={imageConfig.negativePrompt}
+                onChange={(e) =>
+                  onChangeImageConfig({ negativePrompt: e.target.value })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
           </div>
         </section>
       </div>

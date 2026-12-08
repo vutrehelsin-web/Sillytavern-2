@@ -26,6 +26,8 @@ import type {
   AutodetectChatResponse,
   CharacterCard,
   ChatMessage,
+  ChatProvider,
+  ModelValidationResult,
   SceneState,
   UserPersona,
   UserProfile,
@@ -82,6 +84,8 @@ interface ConfigMenuModalProps {
   savedConfig: OllamaStudioConfig;
   onSaveConfig: (next: OllamaStudioConfig) => Promise<void>;
   ollamaBaseUrl: string;
+  chatProvider?: ChatProvider;
+  geminiModel?: string;
   autodetectingModel?: boolean;
   onAutodetectModel?: (overrideBaseUrl?: string) => Promise<AutodetectChatResponse>;
   characters: CharacterCard[];
@@ -147,6 +151,8 @@ export function ConfigMenuModal({
   savedConfig,
   onSaveConfig,
   ollamaBaseUrl,
+  chatProvider = 'custom',
+  geminiModel = 'gemini-4-hydrogen',
   autodetectingModel = false,
   onAutodetectModel,
   characters,
@@ -201,6 +207,7 @@ export function ConfigMenuModal({
   const [duplicateTargetName, setDuplicateTargetName] = useState('');
   const [autodetectResult, setAutodetectResult] = useState<AutodetectChatResponse | null>(null);
   const [autodetectError, setAutodetectError] = useState<string | null>(null);
+  const [modelValidation, setModelValidation] = useState<ModelValidationResult | null>(null);
 
   // Prompt tab state
   const [focusedPromptField, setFocusedPromptField] = useState<
@@ -244,9 +251,27 @@ export function ConfigMenuModal({
     setLoadingModels(true);
     setModelsError(null);
     try {
-      const res = await apiFetch(
-        `/api/models?baseUrl=${encodeURIComponent(ollamaBaseUrl || 'http://127.0.0.1:11434')}`
-      );
+      const targetUrl = ollamaBaseUrl || 'http://127.0.0.1:11434';
+      const [res, valRes] = await Promise.all([
+        apiFetch(`/api/models?baseUrl=${encodeURIComponent(targetUrl)}`),
+        !isOpenRouterEndpoint(targetUrl)
+          ? apiFetch('/api/chat/validate-model', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                baseUrl: targetUrl,
+                model: savedConfig.active_model || undefined,
+              }),
+            })
+              .then((r) => (r.ok ? (r.json() as Promise<ModelValidationResult>) : null))
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (valRes) {
+        setModelValidation(valRes);
+      } else {
+        setModelValidation(null);
+      }
       const data = (await res.json()) as {
         models?: OllamaModelInfo[];
         error?: string;
@@ -267,7 +292,7 @@ export function ConfigMenuModal({
     } finally {
       setLoadingModels(false);
     }
-  }, [ollamaBaseUrl]);
+  }, [ollamaBaseUrl, savedConfig.active_model]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -281,16 +306,20 @@ export function ConfigMenuModal({
       const result = await onAutodetectModel(ollamaBaseUrl);
       setAutodetectResult(result);
       if (result.recommended) {
-        const chosen = result.recommended.model;
-        setDraft((prev) => ({
-          ...prev,
-          active_model: chosen,
-          models: {
-            ...prev.models,
-            [chosen]: prev.models[chosen] ?? createDefaultModelParams(),
-          },
-        }));
-        setSelectedModel(chosen);
+        const rec = result.recommended;
+        const isGem = rec.provider === 'gemini' || rec.providerLabel === 'Gemini' || rec.baseUrl === 'gemini';
+        if (!isGem) {
+          const chosen = rec.model;
+          setDraft((prev) => ({
+            ...prev,
+            active_model: chosen,
+            models: {
+              ...prev.models,
+              [chosen]: prev.models[chosen] ?? createDefaultModelParams(),
+            },
+          }));
+          setSelectedModel(chosen);
+        }
       }
       void fetchInstalledModels();
     } catch (err) {
@@ -704,9 +733,10 @@ export function ConfigMenuModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          provider: 'custom',
-          model: modelToUse,
+          provider: chatProvider,
+          model: chatProvider === 'gemini' ? geminiModel : modelToUse,
           customBaseUrl: normalizeChatBaseUrl(ollamaBaseUrl || 'http://127.0.0.1:11434'),
+          allowFallback: true,
           temperature: modelParams.temperature,
           maxTokens: modelParams.max_tokens,
           top_p: modelParams.top_p,
@@ -1102,6 +1132,40 @@ export function ConfigMenuModal({
                 {autodetectError && (
                   <div className="rounded-lg border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-200">
                     {autodetectError}
+                  </div>
+                )}
+
+                {modelValidation && !modelValidation.ok && (
+                  <div className="rounded-lg border border-red-800/80 bg-red-950/40 px-4 py-3 text-xs text-red-200 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+                      <span className="break-words">{modelValidation.alertMessage}</span>
+                    </div>
+                    {modelValidation.availableModels.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {modelValidation.availableModels.map((mName) => (
+                          <button
+                            key={mName}
+                            type="button"
+                            onClick={() => {
+                              setDraft((prev) => ({
+                                ...prev,
+                                active_model: mName,
+                                models: {
+                                  ...prev.models,
+                                  [mName]:
+                                    prev.models[mName] ?? createDefaultModelParams(),
+                                },
+                              }));
+                              setSelectedModel(mName);
+                            }}
+                            className="px-2 py-0.5 text-[11px] font-mono-tabular rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
+                          >
+                            Usar {mName}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

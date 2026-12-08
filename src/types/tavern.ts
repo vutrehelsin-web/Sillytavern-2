@@ -129,7 +129,7 @@ export interface TtsConfig {
 
 export interface ChatModelConfig {
   provider: ChatProvider;
-  geminiModel: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+  geminiModel: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite' | 'gemini-3.5-flash-lite';
   customBaseUrl: string;
   customModel: string;
   openrouterPreset?: string;
@@ -157,6 +157,20 @@ export interface UnifiedWorkspaceBundle {
   personajeActivoId?: string;
 }
 
+export type ImageGenSource = 'auto' | 'automatic1111' | 'gemini';
+
+export interface ImageGenConfig {
+  source: ImageGenSource;
+  endpointUrl: string;
+  width: number;
+  height: number;
+  steps: number;
+  cfgScale: number;
+  samplerName: string;
+  stylePrompt: string;
+  negativePrompt: string;
+}
+
 export interface ServerConfigInfo {
   hasGeminiKey: boolean;
   hasGeminiTtsKey?: boolean;
@@ -169,6 +183,7 @@ export interface ServerConfigInfo {
   hasTtsApiKey: boolean;
   defaultTtsEngine: TtsEngineMode;
   defaultTtsEndpoint: string;
+  defaultImageEndpointUrl?: string;
   defaultChatProvider?: ChatProvider;
   defaultCustomBaseUrl: string;
   defaultCustomModel: string;
@@ -176,11 +191,28 @@ export interface ServerConfigInfo {
   installedOllamaModels?: string[];
   recommendedChatProvider?: ChatProvider;
   recommendedChatModel?: string;
+  envCustomChatModel?: string;
+  customChatModelValid?: boolean | null;
+  customChatModelAlert?: string | null;
   activePort?: number;
   buildMode?: 'production' | 'development';
   buildTag?: string;
   lanUrls?: string[];
   studioConfig?: unknown;
+}
+
+export interface ModelValidationResult {
+  ok: boolean;
+  reachable: boolean;
+  isTunnel: boolean;
+  baseUrl: string;
+  configuredModel: string;
+  envConfiguredModel: string;
+  modelExists: boolean;
+  matchedModel: string | null;
+  availableModels: string[];
+  alertSeverity: 'ok' | 'warning' | 'error';
+  alertMessage: string;
 }
 
 export interface AutodetectProbeResult {

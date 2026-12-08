@@ -1,6 +1,7 @@
 import type {
   CharacterCard,
   ChatModelConfig,
+  ImageGenConfig,
   TtsConfig,
   UnifiedWorkspaceBundle,
   UserPersona,
@@ -131,6 +132,20 @@ export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
   globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
   postHistoryNote: CAMI_POST_HISTORY_NOTE,
   photoRandomChance: 0.06,
+};
+
+export const DEFAULT_IMAGE_GEN_CONFIG: ImageGenConfig = {
+  source: 'auto',
+  endpointUrl: '',
+  width: 832,
+  height: 1216,
+  steps: 28,
+  cfgScale: 6,
+  samplerName: 'DPM++ 2M Karras',
+  stylePrompt:
+    'cinematic photo, 35mm, film grain, shallow depth of field, natural skin texture',
+  negativePrompt:
+    'cartoon, 3d render, plastic skin, extra fingers, deformed hands, blurry, watermark',
 };
 
 export function createBlankWorkspaceState(): UnifiedWorkspaceBundle {

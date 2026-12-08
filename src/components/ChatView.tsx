@@ -22,6 +22,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -62,6 +63,8 @@ interface ChatViewProps {
   chatConfig: ChatModelConfig;
   ttsConfig: TtsConfig;
   isGenerating: boolean;
+  generatingPhoto?: boolean;
+  onGeneratePhoto?: () => void;
   chatError?: string | null;
   onClearChatError?: () => void;
   autodetectingModel?: boolean;
@@ -123,6 +126,8 @@ export function ChatView({
   chatConfig,
   ttsConfig,
   isGenerating,
+  generatingPhoto = false,
+  onGeneratePhoto,
   chatError,
   onClearChatError,
   autodetectingModel = false,
@@ -592,14 +597,63 @@ export function ChatView({
               />
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMenuOpen(true)}
-              className="w-10 h-10 -mr-1.5 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-amber-400 hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-              aria-label="Abrir menú"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {onGeneratePhoto && (
+                <button
+                  type="button"
+                  onClick={onGeneratePhoto}
+                  disabled={generatingPhoto}
+                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-amber-400 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                  aria-label="Generar foto de escena"
+                  title="Generar foto de escena (Automatic1111 / Gemini)"
+                >
+                  {generatingPhoto ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                  ) : (
+                    <Wand2 className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+              {lastAssistantMsg && activeAudioCacheKey && lastAssistantCleanText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (audioState.activeMessageId === activeAudioCacheKey) {
+                      onTogglePauseAudio();
+                    } else {
+                      onPlayMessageAudio(activeAudioCacheKey, lastAssistantCleanText);
+                    }
+                  }}
+                  disabled={audioState.loadingMessageId === activeAudioCacheKey}
+                  className={`w-9 h-9 flex items-center justify-center rounded-lg transition-colors cursor-pointer shrink-0 ${
+                    isSpeaking
+                      ? 'bg-amber-500 text-[#0a0a0c]'
+                      : audioState.warning || audioState.error
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50 animate-pulse'
+                        : 'text-[#f2f2f2] hover:text-amber-400 hover:bg-white/10'
+                  }`}
+                  aria-label={isSpeaking ? 'Pausar voz' : 'Escuchar último mensaje'}
+                  title={isSpeaking ? 'Pausar voz' : 'Escuchar último mensaje'}
+                >
+                  {audioState.loadingMessageId === activeAudioCacheKey ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : isSpeaking ? (
+                    <Pause className="w-4 h-4" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setMenuOpen(true)}
+                className="w-10 h-10 -mr-1.5 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-amber-400 hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                aria-label="Abrir menú"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            </div>
           </header>
 
           {/* Small decorative EN VIVO badge & timer top-left */}
@@ -702,12 +756,27 @@ export function ChatView({
           </div>
 
           {/* Non-blocking voice/chat hint above input if active */}
-          {(micHint || chatError || audioState.error || autodetectBanner) && (
+          {(micHint || chatError || audioState.error || audioState.warning || autodetectBanner) && (
             <div className="mb-1.5 px-3 py-1.5 rounded-lg bg-[#0a0a0c]/90 border border-amber-500/40 text-xs text-amber-300 flex items-center justify-between gap-2">
-              <span className="truncate">
-                {autodetectBanner || micHint || chatError || audioState.error}
+              <span className="min-w-0 flex-1 break-words whitespace-normal line-clamp-3">
+                {autodetectBanner || micHint || chatError || audioState.error || audioState.warning}
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
+                {(audioState.error || audioState.warning) &&
+                  lastAssistantMsg &&
+                  activeAudioCacheKey &&
+                  lastAssistantCleanText && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPlayMessageAudio(activeAudioCacheKey, lastAssistantCleanText)
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                      <span>Escuchar</span>
+                    </button>
+                  )}
                 {chatError && onAutodetectModel && (
                   <button
                     type="button"
@@ -738,7 +807,7 @@ export function ChatView({
                     </span>
                   </button>
                 )}
-                {(chatError || audioState.error || autodetectBanner) && (
+                {(chatError || audioState.error || audioState.warning || autodetectBanner) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -910,6 +979,27 @@ export function ChatView({
                       <span>Regenerar</span>
                     </button>
                   </div>
+
+                  {onGeneratePhoto && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onGeneratePhoto();
+                      }}
+                      disabled={generatingPhoto}
+                      className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
+                    >
+                      {generatingPhoto ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Wand2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {generatingPhoto ? 'Generando foto...' : 'Generar foto de escena'}
+                      </span>
+                    </button>
+                  )}
 
                   {lastAssistantMsg && activeAudioCacheKey && lastAssistantCleanText && (
                     <div className="flex items-center gap-2 pt-1">
@@ -1128,7 +1218,13 @@ export function ChatView({
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg hover:bg-white/5 text-[#f2f2f2] cursor-pointer"
                   >
                     <Settings className="w-4 h-4 text-amber-400" />
-                    <span>Configurar ({chatConfig.customModel || 'modelo'})</span>
+                    <span>
+                      Configurar (
+                      {chatConfig.provider === 'gemini'
+                        ? chatConfig.geminiModel || 'Gemini'
+                        : chatConfig.customModel || 'modelo'}
+                      )
+                    </span>
                   </button>
                   <button
                     type="button"
