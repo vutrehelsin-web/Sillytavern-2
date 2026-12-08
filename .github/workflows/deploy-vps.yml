@@ -1,0 +1,104 @@
+name: Deploy a VPS AWS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-vps-8010
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Actualizar y reiniciar en VPS (puerto 8010)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Validar secretos requeridos
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_USER" ] || [ -z "$VPS_SSH_KEY" ]; then
+            echo "Faltan secretos en GitHub (Settings -> Secrets and variables -> Actions):"
+            echo "  - VPS_HOST"
+            echo "  - VPS_USER"
+            echo "  - VPS_SSH_KEY"
+            exit 1
+          fi
+
+      - name: Configurar clave SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+      - name: Desplegar por SSH en la VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_APP_DIR: ${{ secrets.VPS_APP_DIR }}
+        run: |
+          PORT_SSH="${VPS_PORT:-22}"
+          TARGET_DIR="${VPS_APP_DIR:-/opt/ai-stack/Sillytavern-2}"
+
+          ssh -i ~/.ssh/deploy_key \
+            -p "$PORT_SSH" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=20 \
+            "${VPS_USER}@${VPS_HOST}" \
+            "TARGET_DIR='$TARGET_DIR' bash -s" << 'EOF'
+          set -euo pipefail
+
+          # Cargar PATH estándar y nvm si existe (en SSH no interactivo suele faltar)
+          export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+          if [ -s "$HOME/.nvm/nvm.sh" ]; then
+            # shellcheck disable=SC1090
+            . "$HOME/.nvm/nvm.sh"
+          fi
+
+          if [ ! -d "$TARGET_DIR/.git" ]; then
+            echo "Error: no existe un repo Git en $TARGET_DIR" >&2
+            exit 1
+          fi
+
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            SUDO="sudo -n"
+          fi
+
+          git config --global --add safe.directory "$TARGET_DIR" || true
+          if [ -n "$SUDO" ]; then
+            $SUDO git config --global --add safe.directory "$TARGET_DIR" || true
+          fi
+
+          cd "$TARGET_DIR"
+
+          # Limpiar package-lock.json solo si quedó sin seguimiento por npm install previo
+          if [ -f package-lock.json ] && ! $SUDO git ls-files --error-unmatch package-lock.json >/dev/null 2>&1; then
+            $SUDO rm -f package-lock.json
+          fi
+
+          echo "Actualizando código desde origin/main en $TARGET_DIR..."
+          $SUDO git -C "$TARGET_DIR" pull --ff-only origin main
+
+          echo "Ejecutando respaldo, build y reinicio en puerto 8010..."
+          if [ -n "$SUDO" ]; then
+            $SUDO env "PATH=$PATH" bash "$TARGET_DIR/scripts/vps-port-8010-sync.sh" --apply --target "$TARGET_DIR"
+          else
+            bash "$TARGET_DIR/scripts/vps-port-8010-sync.sh" --apply --target "$TARGET_DIR"
+          fi
+          EOF
+
+      - name: Limpiar clave SSH temporal
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
