@@ -1158,13 +1158,34 @@ export default function App() {
             imageConfig,
           }),
         });
-        const data = (await res.json().catch(() => ({}))) as {
+        const rawText = await res.text();
+        let data: {
           ok?: boolean;
+          skipped?: boolean;
+          reason?: string;
+          cooldownRemaining?: number;
           photo?: ChatMessage['photo'];
           error?: string;
-        };
+        } = {};
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText) as typeof data;
+          } catch {
+            throw new Error(
+              `Respuesta inesperada del servidor (HTTP ${res.status}, no JSON). Recargá la app o revisá Configuración.`
+            );
+          }
+        }
+        if (data.skipped) {
+          throw new Error(
+            data.error ||
+              `Generación omitida (${data.reason || 'cooldown'}).`
+          );
+        }
         if (!res.ok || !data.ok || !data.photo?.url) {
-          throw new Error(data.error || `No se pudo generar la imagen (HTTP ${res.status}).`);
+          throw new Error(
+            data.error || `No se pudo generar la imagen (HTTP ${res.status}).`
+          );
         }
 
         if (mode === 'portrait') {
@@ -1195,6 +1216,7 @@ export default function App() {
           err instanceof Error ? err.message : 'No se pudo generar la imagen.';
         if (mode === 'scene') {
           setChatError(msg);
+          return undefined;
         }
         throw err;
       } finally {
@@ -1757,7 +1779,7 @@ export default function App() {
               ttsConfig={ttsConfig}
               isGenerating={isGenerating}
               generatingPhoto={generatingPhoto}
-              onGeneratePhoto={() => void handleGenerateManualPhoto('scene')}
+              onGeneratePhoto={() => void handleGenerateManualPhoto('scene').catch(() => {})}
               chatError={chatError}
               onClearChatError={() => setChatError(null)}
               autodetectingModel={autodetectingModel}

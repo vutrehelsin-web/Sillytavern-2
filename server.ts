@@ -2907,11 +2907,13 @@ async function startServer(): Promise<void> {
         scene.hasSentPhotoBefore &&
         scene.turnsSinceLastPhoto < PHOTO_COOLDOWN_TURNS
       ) {
+        const remaining = PHOTO_COOLDOWN_TURNS - scene.turnsSinceLastPhoto;
         res.status(200).json({
           ok: false,
           skipped: true,
           reason: 'cooldown',
-          cooldownRemaining: PHOTO_COOLDOWN_TURNS - scene.turnsSinceLastPhoto,
+          cooldownRemaining: remaining,
+          error: `Enfriamiento activo (${remaining} turnos restantes antes de la próxima foto automática).`,
         });
         return;
       }
@@ -2966,19 +2968,19 @@ async function startServer(): Promise<void> {
       const finalPrompt =
         mode === 'portrait'
           ? [
+              styleSuffix,
               `close-up portrait of ${char.name}, ${
-                char.description
-                  ?.replace(/\{\{char\}\}/gi, char.name)
+                (typeof char.description === 'string' ? char.description : '')
+                  .replace(/\{\{char\}\}/gi, char.name)
                   .replace(/\{\{user\}\}/gi, '')
                   .trim()
-                  .slice(0, 240) || 'natural expressive face'
+                  .slice(0, 220) || 'natural expressive face'
               }`,
               'head and shoulders, looking at camera, natural expression',
-              styleSuffix,
             ]
               .filter(Boolean)
               .join(', ')
-          : [built.prompt, styleSuffix].filter(Boolean).join(', ');
+          : [styleSuffix, built.prompt].filter(Boolean).join(', ');
 
       ensureDataDirs();
       let imageBuffer: Buffer | null = null;
@@ -3133,11 +3135,13 @@ async function startServer(): Promise<void> {
         },
       });
     } catch (err) {
-      res.status(502).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : 'No se pudo generar la foto en escena.',
+      const rawMsg =
+        err instanceof Error ? err.message : 'No se pudo generar la foto en escena.';
+      const isQuota429 = /429|RESOURCE_EXHAUSTED|exceeded your current quota/i.test(rawMsg);
+      res.status(isQuota429 ? 429 : 502).json({
+        error: isQuota429
+          ? 'La cuota de Gemini Imagen está agotada temporalmente (429). Pegá tu URL de Automatic1111 (Colab) en Configuración → Generación de Imágenes o reintentá más tarde.'
+          : rawMsg,
       });
     }
   });

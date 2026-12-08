@@ -1005,12 +1005,13 @@ export function buildCharacterPhotoPrompt(params: {
   trigger: PhotoTriggerKind;
 }): { prompt: string; tags: string[]; seed: number; caption: string } {
   const { character, sceneState, trigger } = params;
+  const charName = (character.name || 'Personaje').trim() || 'Personaje';
   const traits =
-    character.description
-      .replace(/\{\{char\}\}/gi, character.name)
+    (typeof character.description === 'string' ? character.description : '')
+      .replace(/\{\{char\}\}/gi, charName)
       .replace(/\{\{user\}\}/gi, '')
       .trim()
-      .slice(0, 220) || `${character.name}, mujer joven expresiva y natural`;
+      .slice(0, 220) || `${charName}, mujer joven expresiva y natural`;
 
   const shotType =
     trigger === 'explicit'
