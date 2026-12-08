@@ -1521,11 +1521,7 @@ function resolveBodyUserProfile(body: ChatRequestBody): UserProfile {
   const migrated = migrateUserProfile(
     body.userProfile || createDefaultUserProfile(body.userPersona?.name || '')
   );
-  if (
-    !migrated.nombre &&
-    body.userPersona?.name?.trim() &&
-    body.userPersona.name.trim().toLowerCase() !== 'admin'
-  ) {
+  if (!migrated.nombre && body.userPersona?.name?.trim()) {
     migrated.nombre = body.userPersona.name.trim();
   }
   return migrated;
@@ -2099,16 +2095,22 @@ async function handleCustomChat(
       }
     }
 
-    // If Ollama / Colab returns 404 (e.g., wrong CUSTOM_CHAT_MODEL or Colab /v1 endpoint), inspect /api/tags and validate
-    if (!upstream.ok && upstream.status === 404 && !isOpenRouter) {
+    // If Ollama / Kaggle / Colab returns 404/405/422 (e.g., wrong model or OpenAI /v1 endpoint), inspect /api/tags and /v1/models
+    if (
+      !upstream.ok &&
+      !isOpenRouter &&
+      [400, 404, 405, 422, 501].includes(upstream.status)
+    ) {
       const errText404 = await upstream.text().catch(() => '');
       const originRoot = `${validatedBase.protocol}//${validatedBase.host}`;
+      let handledViaTags = false;
       try {
         const tagsResp = await fetch(`${originRoot}/api/tags`, {
           headers: buildTunnelHeaders(),
           signal: AbortSignal.timeout(4500),
         });
         if (tagsResp.ok && (tagsResp.headers.get('content-type') || '').includes('json')) {
+          handledViaTags = true;
           const tagsJson = (await tagsResp.json()) as {
             models?: Array<{ name?: string; model?: string }>;
           };
@@ -2123,7 +2125,7 @@ async function handleCustomChat(
           const autoMatch =
             exactMatch ||
             (prefixMatches.length === 1 ? prefixMatches[0] : undefined) ||
-            (body.allowFallback !== false && (reqLower === 'qwen-uncensored' || installed.length === 1)
+            (reqLower === 'qwen-uncensored' || reqLower === 'llama3.2:3b' || installed.length === 1
               ? installed[0]
               : undefined);
 
@@ -2141,38 +2143,78 @@ async function handleCustomChat(
             res.status(404).json({ error: msg, availableModels: installed });
             return;
           } else {
-            const msg = `El modelo "${modelName}" devolvió 404 y Ollama no tiene modelos descargados en ${originRoot}.`;
+            const msg = `El modelo "${modelName}" devolvió ${upstream.status} y Ollama no tiene modelos descargados en ${originRoot}.`;
             if (await tryFallbackIfAllowed(msg)) return;
             res.status(404).json({ error: msg, availableModels: [] });
             return;
           }
-        } else if (isNativeOllamaChat) {
-          // Colab / tunnel might expose OpenAI /v1/chat/completions instead of Ollama /api/chat
-          const openAiTarget = normalized.endsWith('/v1')
-            ? `${normalized}/chat/completions`
-            : `${originRoot}/v1/chat/completions`;
-          const openAiRetryPayload = {
-            model: modelName,
-            messages: openAiMessages,
-            temperature,
-            top_p: topP,
-            max_tokens: maxTokens,
-            ...(stopList.length > 0 ? { stop: stopList } : {}),
-            stream: true,
-          };
-          const retryOpenAi = await fetch(openAiTarget, {
+        }
+      } catch {
+        // Ignore /api/tags network error and try OpenAI /v1 compatibility below
+      }
+
+      if (!handledViaTags && !isExplicitOpenAi) {
+        const openAiBase = normalized.endsWith('/v1')
+          ? normalized
+          : `${originRoot}/v1`;
+        const openAiModelsUrl = `${openAiBase}/models`;
+        const openAiChatUrl = `${openAiBase}/chat/completions`;
+        let openAiModelToSend = modelName;
+
+        try {
+          const v1ModelsRes = await fetch(openAiModelsUrl, {
+            headers,
+            signal: AbortSignal.timeout(4500),
+          });
+          if (v1ModelsRes.ok && (v1ModelsRes.headers.get('content-type') || '').includes('json')) {
+            const v1Json = (await v1ModelsRes.json()) as {
+              data?: Array<{ id?: string }>;
+            };
+            const v1Ids = (v1Json.data || [])
+              .map((m) => (m.id || '').trim())
+              .filter(Boolean);
+            if (v1Ids.length > 0) {
+              const reqLower = modelName.toLowerCase();
+              const exactV1 = v1Ids.find((id) => id.toLowerCase() === reqLower);
+              const partialV1 = v1Ids.find(
+                (id) =>
+                  id.toLowerCase().includes(reqLower.split(':')[0]) ||
+                  reqLower.includes(id.toLowerCase())
+              );
+              openAiModelToSend = exactV1 || partialV1 || v1Ids[0];
+            }
+          }
+        } catch {
+          // Proceed with current modelName directly to /v1/chat/completions
+        }
+
+        try {
+          const retryOpenAi = await fetch(openAiChatUrl, {
             method: 'POST',
             headers,
-            body: JSON.stringify(openAiRetryPayload),
+            body: JSON.stringify({
+              model: openAiModelToSend,
+              messages: openAiMessages,
+              temperature,
+              top_p: topP,
+              max_tokens: maxTokens,
+              ...(stopList.length > 0 ? { stop: stopList } : {}),
+              stream: true,
+            }),
             signal: AbortSignal.timeout(45000),
           });
           if (retryOpenAi.ok) {
+            modelName = openAiModelToSend;
+            upstream = retryOpenAi;
+          } else if (retryOpenAi.status !== 404) {
+            modelName = openAiModelToSend;
             upstream = retryOpenAi;
           }
+        } catch {
+          // Keep original upstream status
         }
-      } catch {
-        // Fall through with original 404 message
       }
+
       if (!upstream.ok && upstream.status === 404) {
         const msg = `El servidor de chat (${modelName}) devolvió 404: ${extractUpstreamErrMsg(errText404, 404)}`;
         if (await tryFallbackIfAllowed(msg)) return;
@@ -2209,11 +2251,16 @@ async function handleCustomChat(
 
     if (contentType.includes('application/json')) {
       const data = (await upstream.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
+        choices?: Array<{ message?: { content?: string }; text?: string }>;
         message?: { content?: string };
+        response?: string;
       };
       const text =
-        data.choices?.[0]?.message?.content || data.message?.content || '';
+        data.choices?.[0]?.message?.content ||
+        data.choices?.[0]?.text ||
+        data.message?.content ||
+        data.response ||
+        '';
       if (text) {
         writeSseEvent(res, { token: text });
       } else {
@@ -2254,6 +2301,7 @@ async function handleCustomChat(
             choices?: Array<{
               delta?: { content?: string };
               message?: { content?: string };
+              text?: string;
             }>;
             message?: { content?: string };
             response?: string;
@@ -2271,6 +2319,7 @@ async function handleCustomChat(
           const token =
             parsed.choices?.[0]?.delta?.content ??
             parsed.choices?.[0]?.message?.content ??
+            parsed.choices?.[0]?.text ??
             parsed.message?.content ??
             parsed.response ??
             '';
@@ -2280,6 +2329,38 @@ async function handleCustomChat(
           }
         } catch {
           // Ignore keepalive chunks
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      const tailPart = buffer.trim().startsWith('data:')
+        ? buffer.trim().slice(5).trim()
+        : buffer.trim();
+      if (tailPart && tailPart !== '[DONE]') {
+        try {
+          const parsedTail = JSON.parse(tailPart) as {
+            choices?: Array<{
+              delta?: { content?: string };
+              message?: { content?: string };
+              text?: string;
+            }>;
+            message?: { content?: string };
+            response?: string;
+          };
+          const tailToken =
+            parsedTail.choices?.[0]?.delta?.content ??
+            parsedTail.choices?.[0]?.message?.content ??
+            parsedTail.choices?.[0]?.text ??
+            parsedTail.message?.content ??
+            parsedTail.response ??
+            '';
+          if (tailToken) {
+            receivedTokens += 1;
+            writeSseEvent(res, { token: tailToken });
+          }
+        } catch {
+          // ignore trailing partial chunk
         }
       }
     }
@@ -3829,7 +3910,7 @@ async function startServer(): Promise<void> {
         availableModels = (data.models || [])
           .map((m) => (m.name || m.model || '').trim())
           .filter(Boolean);
-      } else if (tagsRes.status === 404) {
+      } else {
         const v1Url = rawBase.endsWith('/v1')
           ? `${rawBase.replace(/\/+$/, '')}/models`
           : `${originRoot}/v1/models`;
@@ -3837,28 +3918,44 @@ async function startServer(): Promise<void> {
           headers: buildTunnelHeaders(),
           signal: AbortSignal.timeout(timeoutMs),
         });
+        if (v1Res.status === 530) {
+          return {
+            ok: false,
+            reachable: false,
+            isTunnel,
+            baseUrl: originRoot,
+            configuredModel,
+            envConfiguredModel,
+            modelExists: false,
+            matchedModel: null,
+            availableModels: [],
+            alertSeverity: 'error' as const,
+            alertMessage:
+              'El túnel de Kaggle / Colab / Cloudflare está desconectado o expiró (HTTP 530 / error 1033). Generá una nueva URL.',
+          };
+        }
         if (v1Res.ok && (v1Res.headers.get('content-type') || '').includes('json')) {
           reachable = true;
           const v1Data = (await v1Res.json()) as { data?: Array<{ id?: string }> };
           availableModels = (v1Data.data || [])
             .map((m) => (m.id || '').trim())
             .filter(Boolean);
+        } else if (contentType.includes('text/html')) {
+          const htmlTxt = await tagsRes.text().catch(() => '');
+          return {
+            ok: false,
+            reachable: false,
+            isTunnel,
+            baseUrl: originRoot,
+            configuredModel,
+            envConfiguredModel,
+            modelExists: false,
+            matchedModel: null,
+            availableModels: [],
+            alertSeverity: 'error' as const,
+            alertMessage: formatUpstreamChatError(tagsRes.status, htmlTxt),
+          };
         }
-      } else if (contentType.includes('text/html')) {
-        const htmlTxt = await tagsRes.text().catch(() => '');
-        return {
-          ok: false,
-          reachable: false,
-          isTunnel,
-          baseUrl: originRoot,
-          configuredModel,
-          envConfiguredModel,
-          modelExists: false,
-          matchedModel: null,
-          availableModels: [],
-          alertSeverity: 'error' as const,
-          alertMessage: formatUpstreamChatError(tagsRes.status, htmlTxt),
-        };
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Error de red';
@@ -3874,7 +3971,7 @@ async function startServer(): Promise<void> {
         availableModels: [],
         alertSeverity: 'error' as const,
         alertMessage: isTunnel
-          ? `No se pudo conectar al túnel de Colab/Ollama (${originRoot}): ${errMsg}. Verificá que la celda de Colab y el túnel estén activos.`
+          ? `No se pudo conectar al túnel de Kaggle / Colab (${originRoot}): ${errMsg}. Verificá que el notebook y el túnel sigan activos.`
           : `No se pudo conectar a /api/tags de Ollama en ${originRoot} (${errMsg}).`,
       };
     }
@@ -4207,51 +4304,82 @@ async function startServer(): Promise<void> {
         headers: buildTunnelHeaders(),
         signal: AbortSignal.timeout(6000),
       });
-      if (!tagsRes.ok) {
-        const errText = await tagsRes.text().catch(() => '');
-        res.status(tagsRes.status).json({
-          baseUrl: originRoot,
-          models: [],
-          error: `Ollama devolvió HTTP ${tagsRes.status}: ${errText.slice(0, 200)}`,
+      const tagsCt = tagsRes.headers.get('content-type') || '';
+      if (tagsRes.ok && tagsCt.includes('json')) {
+        const data = (await tagsRes.json()) as {
+          models?: Array<{
+            name?: string;
+            model?: string;
+            size?: number;
+            modified_at?: string;
+            details?: {
+              family?: string;
+              parameter_size?: string;
+              quantization_level?: string;
+            };
+          }>;
+        };
+        const models = (data.models || []).map((m) => {
+          const sizeBytes = typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : 0;
+          const sizeGb = Number((sizeBytes / 1024 ** 3).toFixed(2));
+          return {
+            name: m.name || m.model || 'modelo',
+            model: m.model || m.name || 'modelo',
+            sizeBytes,
+            sizeGb,
+            quantization: m.details?.quantization_level || 'Sin dato',
+            parameterSize: m.details?.parameter_size || 'Sin dato',
+            family: m.details?.family || '',
+            modifiedAt: m.modified_at || '',
+          };
         });
+        res.json({ baseUrl: originRoot, models });
         return;
       }
-      const data = (await tagsRes.json()) as {
-        models?: Array<{
-          name?: string;
-          model?: string;
-          size?: number;
-          modified_at?: string;
-          details?: {
-            family?: string;
-            parameter_size?: string;
-            quantization_level?: string;
-          };
-        }>;
-      };
-      const models = (data.models || []).map((m) => {
-        const sizeBytes = typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : 0;
-        const sizeGb = Number((sizeBytes / 1024 ** 3).toFixed(2));
-        return {
-          name: m.name || m.model || 'modelo',
-          model: m.model || m.name || 'modelo',
-          sizeBytes,
-          sizeGb,
-          quantization: m.details?.quantization_level || 'Sin dato',
-          parameterSize: m.details?.parameter_size || 'Sin dato',
-          family: m.details?.family || '',
-          modifiedAt: m.modified_at || '',
-        };
+
+      if (tagsRes.status !== 530) {
+        const baseClean = validatedBase.toString().replace(/\/+$/, '');
+        const v1Url = baseClean.endsWith('/v1')
+          ? `${baseClean}/models`
+          : `${originRoot}/v1/models`;
+        const v1Res = await fetch(v1Url, {
+          headers: buildTunnelHeaders(),
+          signal: AbortSignal.timeout(6000),
+        });
+        if (v1Res.ok && (v1Res.headers.get('content-type') || '').includes('json')) {
+          const v1Data = (await v1Res.json()) as { data?: Array<{ id?: string }> };
+          const models = (v1Data.data || [])
+            .map((m) => (m.id || '').trim())
+            .filter(Boolean)
+            .map((id) => ({
+              name: id,
+              model: id,
+              sizeBytes: 0,
+              sizeGb: 0,
+              quantization: 'OpenAI /v1',
+              parameterSize: 'Kaggle / Remote',
+              family: 'v1',
+              modifiedAt: '',
+            }));
+          res.json({ baseUrl: originRoot, models });
+          return;
+        }
+      }
+
+      const errText = await tagsRes.text().catch(() => '');
+      res.status(tagsRes.status).json({
+        baseUrl: originRoot,
+        models: [],
+        error: `El servidor devolvió HTTP ${tagsRes.status}: ${formatUpstreamChatError(tagsRes.status, errText)}`,
       });
-      res.json({ baseUrl: originRoot, models });
     } catch (err) {
       res.status(502).json({
         baseUrl: originRoot,
         models: [],
         error:
           err instanceof Error
-            ? `No se pudo conectar a Ollama (${originRoot}): ${err.message}`
-            : `No se pudo conectar a Ollama (${originRoot}).`,
+            ? `No se pudo conectar a Ollama/Kaggle (${originRoot}): ${err.message}`
+            : `No se pudo conectar a Ollama/Kaggle (${originRoot}).`,
       });
     }
   });

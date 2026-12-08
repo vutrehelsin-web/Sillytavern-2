@@ -14,8 +14,7 @@ export const PHOTO_COOLDOWN_TURNS = 8;
 export const DEFAULT_PHOTO_RANDOM_CHANCE = 0.06;
 
 export function createDefaultUserProfile(initialName = ''): UserProfile {
-  const cleanInitial =
-    initialName.trim().toLowerCase() === 'admin' ? '' : initialName.trim();
+  const cleanInitial = initialName.trim();
   return {
     version: 1,
     nombre: cleanInitial,
@@ -55,8 +54,7 @@ export function migrateUserProfile(raw: unknown): UserProfile {
     return base;
   }
   const obj = raw as Record<string, unknown>;
-  const rawName = typeof obj.nombre === 'string' ? obj.nombre.trim() : '';
-  const nombre = rawName.toLowerCase() === 'admin' ? '' : rawName;
+  const nombre = typeof obj.nombre === 'string' ? obj.nombre.trim() : '';
 
   let edad: number | null = null;
   if (typeof obj.edad === 'number' && Number.isFinite(obj.edad)) {
@@ -97,19 +95,19 @@ export function migrateUserProfile(raw: unknown): UserProfile {
   };
 }
 
-/** Name shown across the UI for the user. Never defaults to "admin". */
+/** Name shown across the UI for the user. */
 export function getUserUiName(
   profile?: Partial<UserProfile> | null,
   fallbackName?: string
 ): string {
   const n = profile?.nombre?.trim();
-  if (n && n.toLowerCase() !== 'admin') return n;
+  if (n) return n;
   const ap = profile?.apodo?.trim();
-  if (ap && ap.toLowerCase() !== 'admin') return ap;
+  if (ap) return ap;
   const cml = profile?.como_me_llama?.trim();
-  if (cml && cml.toLowerCase() !== 'admin') return cml;
+  if (cml) return cml;
   const fb = fallbackName?.trim();
-  if (fb && fb.toLowerCase() !== 'admin') return fb;
+  if (fb) return fb;
   return 'Usuario';
 }
 
@@ -119,13 +117,13 @@ export function getCharacterAddressName(
   fallbackName?: string
 ): string {
   const cml = profile?.como_me_llama?.trim();
-  if (cml && cml.toLowerCase() !== 'admin') return cml;
+  if (cml) return cml;
   const ap = profile?.apodo?.trim();
-  if (ap && ap.toLowerCase() !== 'admin') return ap;
+  if (ap) return ap;
   const n = profile?.nombre?.trim();
-  if (n && n.toLowerCase() !== 'admin') return n;
+  if (n) return n;
   const fb = fallbackName?.trim();
-  if (fb && fb.toLowerCase() !== 'admin') return fb;
+  if (fb) return fb;
   return 'Usuario';
 }
 

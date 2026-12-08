@@ -127,10 +127,7 @@ export default function App() {
   );
   const [userPersona, setUserPersona] = useState<UserPersona>(() => {
     const stored = readStored(STORAGE_KEYS.userPersona, DEFAULT_USER_PERSONA);
-    const cleanName =
-      stored.name?.trim() && stored.name.trim().toLowerCase() !== 'admin'
-        ? stored.name.trim()
-        : 'Usuario';
+    const cleanName = stored.name?.trim() || 'Usuario';
     return { ...stored, name: cleanName };
   });
   const [userProfile, setUserProfile] = useState<UserProfile>(() =>
@@ -156,7 +153,7 @@ export default function App() {
           ? stored.geminiModel
           : 'gemini-4-hydrogen',
       customBaseUrl: cleanBase || 'http://127.0.0.1:11434',
-      customModel: (stored.customModel || '').trim() || 'qwen-uncensored',
+      customModel: (stored.customModel || '').trim() || 'llama3.2:3b',
       photoRandomChance:
         typeof stored.photoRandomChance === 'number'
           ? stored.photoRandomChance
@@ -275,10 +272,7 @@ export default function App() {
   }, []);
 
   const applyBundleState = useCallback((bundle: UnifiedWorkspaceBundle) => {
-    const cleanName =
-      bundle.usuario.name?.trim() && bundle.usuario.name.trim().toLowerCase() !== 'admin'
-        ? bundle.usuario.name.trim()
-        : 'Usuario';
+    const cleanName = bundle.usuario.name?.trim() || 'Usuario';
     setUserPersona({ ...bundle.usuario, name: cleanName });
     setWorlds(bundle.mundos);
     setCharacters(bundle.personajes);

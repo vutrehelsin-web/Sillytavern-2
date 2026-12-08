@@ -767,7 +767,7 @@ export function ConfigMenuModal({
           provider: chatProvider,
           model: chatProvider === 'gemini' ? geminiModel : modelToUse,
           customBaseUrl: normalizeChatBaseUrl(ollamaBaseUrl || 'http://127.0.0.1:11434'),
-          allowFallback: true,
+          allowFallback: chatProvider === 'gemini',
           temperature: modelParams.temperature,
           maxTokens: modelParams.max_tokens,
           top_p: modelParams.top_p,
@@ -1115,7 +1115,7 @@ export function ConfigMenuModal({
                               : 'bg-[#0d1117] border-slate-700 text-slate-200 hover:border-slate-500'
                           }`}
                         >
-                          Ollama / Llama / Colab
+                          Ollama / Llama / Kaggle
                         </button>
                         <button
                           type="button"
@@ -1152,7 +1152,7 @@ export function ConfigMenuModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-300 mb-1">
-                        URL de Ollama / Colab / OpenRouter
+                        URL de Ollama / Kaggle / Cloudflare / OpenRouter
                       </label>
                       <input
                         type="url"

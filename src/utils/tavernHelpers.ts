@@ -497,8 +497,7 @@ export function parseUnifiedWorkspaceJson(rawJson: string): UnifiedWorkspaceBund
         ? rawUsuario.nombre.trim()
         : '';
   const usuario: UserPersona = {
-    name:
-      rawName && rawName.toLowerCase() !== 'admin' ? rawName : 'Usuario',
+    name: rawName || 'Usuario',
     avatar: typeof rawUsuario.avatar === 'string' ? rawUsuario.avatar.trim() : '',
     description:
       typeof rawUsuario.description === 'string'

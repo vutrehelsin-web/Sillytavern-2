@@ -400,10 +400,7 @@ export function SettingsView({
             : serverInfo?.envCustomChatModel || 'qwen-uncensored');
 
       if (!usingGemini && !isOpenRouterEndpoint(customBaseUrl)) {
-        const validation = await handleValidateOllamaModel(customBaseUrl, modelName);
-        if (validation && !validation.ok) {
-          throw new Error(validation.alertMessage);
-        }
+        void handleValidateOllamaModel(customBaseUrl, modelName);
       }
 
       const res = await apiFetch('/api/chat', {
@@ -1056,14 +1053,14 @@ export function SettingsView({
 
               {!usingOpenRouter && (
                 <p className="text-xs text-slate-400">
-                  Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama local (en tu PC o VPS) o la URL de túnel de Google Colab (<span className="font-mono-tabular text-slate-300">https://...trycloudflare.com</span>). Nota: desde el preview web de AI Studio en la nube, <span className="font-mono-tabular text-slate-300">127.0.0.1:11434</span> no llega a tu máquina salvo que uses un túnel HTTPS o lo abras directo en tu VPS puerto 8010.
+                  Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama local (en tu PC o VPS) o la URL de túnel Cloudflare de Kaggle/Colab (<span className="font-mono-tabular text-slate-300">https://...trycloudflare.com</span>). Nota: desde el preview web de AI Studio en la nube, <span className="font-mono-tabular text-slate-300">127.0.0.1:11434</span> no llega a tu máquina salvo que uses un túnel HTTPS o lo abras directo en tu VPS puerto 8010.
                 </p>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama o Google Colab'}
+                    {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama / Kaggle / Cloudflare'}
                   </label>
                   <input
                     type="url"
@@ -1298,7 +1295,7 @@ export function SettingsView({
                 }`}
               />
               <span>
-                OLLAMA/COLAB: {serverInfo?.ollamaReachable ? 'CONECTADO' : 'SIN CONEXIÓN'}
+                OLLAMA/KAGGLE: {serverInfo?.ollamaReachable ? 'CONECTADO' : 'SIN CONEXIÓN'}
               </span>
             </div>
             {serverInfo?.envCustomChatModel && (

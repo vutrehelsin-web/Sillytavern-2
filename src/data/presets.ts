@@ -139,8 +139,8 @@ export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
 };
 
 export const DEFAULT_IMAGE_GEN_CONFIG: ImageGenConfig = {
-  source: 'automatic1111',
-  endpointUrl: 'https://raised-lucky-physicians-leg.trycloudflare.com',
+  source: 'auto',
+  endpointUrl: '',
   width: 832,
   height: 1216,
   steps: 28,
@@ -183,6 +183,22 @@ export const BUILTIN_CHAT_PRESETS: SavedChatMotorPreset[] = [
     provider: 'custom',
     customBaseUrl: 'http://127.0.0.1:11434',
     customModel: 'qwen-uncensored',
+    isBuiltin: true,
+  },
+  {
+    id: 'chat-kaggle-raised',
+    label: 'Kaggle / Cloudflare · raised-lucky-physicians-leg.trycloudflare.com',
+    provider: 'custom',
+    customBaseUrl: 'https://raised-lucky-physicians-leg.trycloudflare.com',
+    customModel: 'llama3.2:3b',
+    isBuiltin: true,
+  },
+  {
+    id: 'chat-kaggle-subsequent',
+    label: 'Kaggle / Cloudflare · subsequent-affects-coral-smith.trycloudflare.com',
+    provider: 'custom',
+    customBaseUrl: 'https://subsequent-affects-coral-smith.trycloudflare.com',
+    customModel: 'llama3.2:3b',
     isBuiltin: true,
   },
   {
