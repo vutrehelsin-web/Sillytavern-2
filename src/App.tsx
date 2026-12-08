@@ -470,27 +470,15 @@ export default function App() {
           }
 
           const resolveHydratedProvider = (
-            savedProvider?: string,
-            cleanUrl = 'http://127.0.0.1:11434',
-            savedModel = ''
+            savedProvider?: string
           ): 'gemini' | 'custom' => {
             if (savedProvider === 'gemini' && configData?.hasGeminiKey) {
               return 'gemini';
             }
-            const isLocalDefaultUrl =
-              cleanUrl === 'http://127.0.0.1:11434' ||
-              cleanUrl === 'http://localhost:11434';
-            const isStalePlaceholder = !savedModel || savedModel === 'qwen-uncensored';
-            if (
-              configData?.recommendedChatProvider === 'gemini' &&
-              isLocalDefaultUrl &&
-              isStalePlaceholder &&
-              !configData.ollamaReachable
-            ) {
-              return 'gemini';
+            if (savedProvider === 'custom') {
+              return 'custom';
             }
-            if (savedProvider === 'custom') return 'custom';
-            return configData?.recommendedChatProvider === 'gemini' ? 'gemini' : 'custom';
+            return 'custom';
           };
 
           if (hydratedStudio && configData?.studioConfig) {
@@ -516,9 +504,7 @@ export default function App() {
                   ? savedModel
                   : (installed[0] || studioModel || prev.customModel || 'qwen-uncensored');
               const resolvedProvider = resolveHydratedProvider(
-                savedChat?.provider ?? (hasLocalChatConfig ? prev.provider : undefined),
-                cleanUrl,
-                savedModel || prev.customModel
+                savedChat?.provider ?? (hasLocalChatConfig ? prev.provider : undefined)
               );
               return {
                 ...prev,
@@ -552,11 +538,7 @@ export default function App() {
               return {
                 ...prev,
                 ...savedChat,
-                provider: resolveHydratedProvider(
-                  savedChat.provider,
-                  cleanUrl,
-                  savedModel
-                ),
+                provider: resolveHydratedProvider(savedChat.provider),
                 customBaseUrl: cleanUrl,
                 customModel:
                   (savedModel && savedModel !== 'qwen-uncensored'
@@ -564,7 +546,7 @@ export default function App() {
                     : installed[0] || savedModel) ||
                   prev.customModel ||
                   configData?.defaultCustomModel ||
-                  'qwen-uncensored',
+                  'llama3.2:3b',
               };
             });
           } else if (configData) {
@@ -577,16 +559,14 @@ export default function App() {
               return {
                 ...prev,
                 provider: resolveHydratedProvider(
-                  hasLocalChatConfig ? prev.provider : configData.recommendedChatProvider,
-                  cleanUrl,
-                  hasLocalChatConfig ? prev.customModel : ''
+                  hasLocalChatConfig ? prev.provider : undefined
                 ),
                 customBaseUrl: cleanUrl,
                 customModel:
                   configData.installedOllamaModels?.[0] ||
                   prev.customModel ||
                   configData.defaultCustomModel ||
-                  'qwen-uncensored',
+                  'llama3.2:3b',
               };
             });
           }
@@ -995,7 +975,7 @@ export default function App() {
           provider: effectiveChat.provider,
           model: modelName,
           customBaseUrl,
-          allowFallback: true,
+          allowFallback: effectiveChat.provider === 'gemini',
           openrouterPreset: effectiveChat.openrouterPreset,
           temperature: modelParams?.temperature ?? effectiveChat.temperature,
           maxTokens: modelParams?.max_tokens ?? effectiveChat.maxTokens,
@@ -1623,16 +1603,22 @@ export default function App() {
 
         if (data.recommended) {
           const rec = data.recommended;
-          if (rec.provider === 'gemini' || rec.providerLabel === 'Gemini' || rec.baseUrl === 'gemini') {
-            const gemModel =
-              rec.model === 'gemini-3.1-flash-lite' || rec.model === 'gemini-3.5-flash-lite'
-                ? rec.model
-                : 'gemini-4-hydrogen';
-            setChatConfig((prev) => ({
-              ...prev,
-              provider: 'gemini',
-              geminiModel: gemModel,
-            }));
+          const recIsGemini =
+            rec.provider === 'gemini' ||
+            rec.providerLabel === 'Gemini' ||
+            rec.baseUrl === 'gemini';
+          if (recIsGemini) {
+            if (chatConfig.provider === 'gemini') {
+              const gemModel =
+                rec.model === 'gemini-3.1-flash-lite' || rec.model === 'gemini-3.5-flash-lite'
+                  ? rec.model
+                  : 'gemini-4-hydrogen';
+              setChatConfig((prev) => ({
+                ...prev,
+                provider: 'gemini',
+                geminiModel: gemModel,
+              }));
+            }
           } else {
             setChatConfig((prev) => ({
               ...prev,
@@ -1658,7 +1644,7 @@ export default function App() {
         setAutodetectingModel(false);
       }
     },
-    [chatConfig.customBaseUrl, chatConfig.customModel, chatConfig.openrouterPreset]
+    [chatConfig.provider, chatConfig.customBaseUrl, chatConfig.customModel, chatConfig.openrouterPreset]
   );
 
   const filteredCharacters = useMemo(() => {
@@ -1675,7 +1661,7 @@ export default function App() {
     { id: 'chat', label: 'Chat' },
     { id: 'characters', label: 'Personajes y Voz' },
     { id: 'worlds', label: 'Mundos' },
-    { id: 'settings', label: 'Archivo Único y TTS' },
+    { id: 'settings', label: 'Motores, Voz y Backup' },
   ];
 
   const isChatBroadcastMode = activeTab === 'chat';
@@ -2029,6 +2015,24 @@ export default function App() {
         ollamaBaseUrl={chatConfig.customBaseUrl}
         chatProvider={chatConfig.provider}
         geminiModel={chatConfig.geminiModel}
+        chatConfig={chatConfig}
+        imageConfig={imageConfig}
+        motorPresets={motorPresets}
+        onChangeChatConfig={(patch) => {
+          setChatConfig((prev) => ({ ...prev, ...patch }));
+          const nextModel = patch.customModel?.trim();
+          const nextUrl = patch.customBaseUrl ?? chatConfig.customBaseUrl;
+          if (nextModel && !isOpenRouterEndpoint(nextUrl)) {
+            setStudioConfig((prev) => ({
+              ...prev,
+              active_model: nextModel,
+            }));
+          }
+        }}
+        onChangeImageConfig={(patch) =>
+          setImageConfig((prev) => ({ ...prev, ...patch }))
+        }
+        onChangeMotorPresets={setMotorPresets}
         autodetectingModel={autodetectingModel}
         onAutodetectModel={handleAutodetectCompletador}
         characters={characters}

@@ -269,11 +269,21 @@ export function SettingsView({
       const res = await apiFetch(
         `/api/chat/models?baseUrl=${encodeURIComponent(base)}`
       );
-      const data = (await res.json()) as {
+      const rawModelsText = await res.text();
+      let data: {
         models?: string[];
         error?: string;
         baseUrl?: string;
-      };
+      } = {};
+      if (rawModelsText) {
+        try {
+          data = JSON.parse(rawModelsText) as typeof data;
+        } catch {
+          throw new Error(
+            `El endpoint devolvió respuesta no JSON (HTTP ${res.status}). Verifica que Ollama o el túnel de Colab sigan activos.`
+          );
+        }
+      }
       if (!res.ok) {
         throw new Error(data.error || 'No se pudo consultar los modelos.');
       }
@@ -429,7 +439,7 @@ export function SettingsView({
         buf = events.pop() ?? '';
         for (const evt of events) {
           const line = evt.split('\n').find((l) => l.startsWith('data:'))?.slice(5).trim();
-          if (!line) continue;
+          if (!line || line === '[DONE]') continue;
           try {
             const p = JSON.parse(line) as { token?: string; error?: string };
             if (p.error) throw new Error(p.error);
@@ -464,12 +474,22 @@ export function SettingsView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ endpointUrl: targetUrl }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const rawTestText = await res.text();
+      let data: {
         ok?: boolean;
         modelsCount?: number;
         models?: string[];
         error?: string;
-      };
+      } = {};
+      if (rawTestText) {
+        try {
+          data = JSON.parse(rawTestText) as typeof data;
+        } catch {
+          throw new Error(
+            `Automatic1111 devolvió respuesta no JSON (HTTP ${res.status}). Verifica que el túnel de Colab siga encendido.`
+          );
+        }
+      }
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
@@ -661,492 +681,12 @@ export function SettingsView({
       <div className="max-w-4xl mx-auto space-y-8">
         <div>
           <h1 className="font-display text-2xl font-semibold text-slate-100">
-            Archivo Único JSON y Voz (Chatterbox)
+            Motores (Llama / Stable Diffusion / Voz) y Backup
           </h1>
           <p className="mt-1.5 text-sm text-slate-400 max-w-2xl">
-            Todo tu usuario, mundos, personajes y chats viven en un solo archivo JSON editable, y toda la voz funciona desde este mismo servicio.
+            Elegí tus modelos locales o de Colab para texto (Llama / Ollama), imágenes (Stable Diffusion / Automatic1111) y voz (Chatterbox / ElevenLabs), o guardá una copia JSON abajo.
           </p>
         </div>
-
-        {/* Single-File Unified Workspace */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <FileJson className="w-4 h-4 text-amber-400" />
-              <span>Un solo archivo para rellenar y cargar todo</span>
-            </div>
-
-            <a
-              href="/mundo-unificado.json"
-              download="mundo-unificado.json"
-              className="text-xs text-amber-400 hover:text-amber-300"
-            >
-              Descargar plantilla limpia
-            </a>
-          </div>
-
-          <div className="flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={onExportUnifiedJson}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Descargar todo en 1 JSON</span>
-            </button>
-
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={(e) => {
-                void handleLoadFile(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700 cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Cargar archivo JSON completo</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void onRestoreStarterCami()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800/70 text-slate-200 hover:bg-slate-700 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restaurar Cami + Mundo de Cami</span>
-            </button>
-
-            {!confirmResetZero ? (
-              <button
-                type="button"
-                onClick={() => setConfirmResetZero(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-red-800/60 text-red-300 hover:bg-red-950/40 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Borrar todo y empezar de cero</span>
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void onResetFromZero().then(() => {
-                      setConfirmResetZero(false);
-                      setBundleMsg({
-                        ok: true,
-                        text: 'Se borró todo. Empezaste limpio desde cero con tu perfil de usuario.',
-                      });
-                    });
-                  }}
-                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-500 cursor-pointer"
-                >
-                  Confirmar borrado total
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmResetZero(false)}
-                  className="px-3 py-2 text-xs rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-slate-300">
-                O pega / edita aquí tu JSON único directamente:
-              </label>
-              <button
-                type="button"
-                onClick={() => setJsonDraft(unifiedJsonPreview)}
-                className="text-xs text-slate-400 hover:text-amber-300 cursor-pointer"
-              >
-                Cargar JSON actual para editar
-              </button>
-            </div>
-            <textarea
-              value={jsonDraft}
-              onChange={(e) => setJsonDraft(e.target.value)}
-              rows={6}
-              placeholder='Pega aquí el contenido de mundo-unificado.json...'
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-            />
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={!jsonDraft.trim()}
-                onClick={handleApplyPastedJson}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
-              >
-                Aplicar JSON pegado
-              </button>
-            </div>
-          </div>
-
-          {bundleMsg && (
-            <div
-              className={`rounded-lg border px-4 py-3 text-xs ${
-                bundleMsg.ok
-                  ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
-                  : 'border-red-800/70 bg-red-950/40 text-red-200'
-              }`}
-            >
-              {bundleMsg.text}
-            </div>
-          )}
-        </section>
-
-        {/* Chatterbox & Voice Setup */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Volume2 className="w-4 h-4 text-amber-400" />
-            <span>Motor de Voz (Chatterbox .wav + Voz Integrada)</span>
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
-            <label className="block text-xs font-medium text-slate-300">
-              Selector preguardado de Voz (sin escribir enlace)
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={matchedTtsPreset?.id || ''}
-                onChange={(e) => {
-                  const found = motorPresets.ttsPresets.find(
-                    (p) => p.id === e.target.value
-                  );
-                  if (!found) return;
-                  onChangeTtsConfig({
-                    engineMode: found.engineMode,
-                    endpointUrl: found.endpointUrl,
-                  });
-                }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
-              >
-                <option value="">Personalizado / Manual</option>
-                {motorPresets.ttsPresets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-              {matchedTtsPreset && !matchedTtsPreset.isBuiltin && onChangeMotorPresets && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeMotorPresets({
-                      ...motorPresets,
-                      ttsPresets: motorPresets.ttsPresets.filter(
-                        (p) => p.id !== matchedTtsPreset.id
-                      ),
-                    })
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs rounded-lg border border-red-800/60 text-red-300 hover:bg-red-950/40 cursor-pointer"
-                  title="Quitar del selector"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            {onChangeMotorPresets && (
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={newTtsPresetLabel}
-                  onChange={(e) => setNewTtsPresetLabel(e.target.value)}
-                  placeholder="Nombre para guardar enlace actual (ej. Chatterbox VPS)..."
-                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveTtsPreset}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
-                >
-                  <BookmarkPlus className="w-3.5 h-3.5" />
-                  <span>Guardar en selector</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleDetectChatterbox()}
-              disabled={detectingTts}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
-            >
-              {detectingTts && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>Detectar Chatterbox en la VPS</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeTtsConfig({
-                  engineMode: 'chatterbox',
-                  endpointUrl: 'http://127.0.0.1:8004',
-                })
-              }
-              className="px-3 py-1.5 text-xs rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 cursor-pointer"
-            >
-              Usar local :8004
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeTtsConfig({
-                  engineMode: 'chatterbox',
-                  endpointUrl: 'https://tts-delivery.onrender.com',
-                })
-              }
-              className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
-                ttsConfig.engineMode === 'chatterbox' &&
-                ttsConfig.endpointUrl.includes('tts-delivery.onrender.com')
-                  ? 'border-amber-400 bg-amber-500 text-slate-950 font-semibold'
-                  : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600'
-              }`}
-            >
-              Usar Render (tts-delivery.onrender.com)
-            </button>
-          </div>
-
-          {detectedTtsUrls.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {detectedTtsUrls.map((u) => (
-                <button
-                  key={u}
-                  type="button"
-                  onClick={() =>
-                    onChangeTtsConfig({ engineMode: 'chatterbox', endpointUrl: u })
-                  }
-                  className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
-                    ttsConfig.endpointUrl === u
-                      ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
-                      : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
-                  }`}
-                >
-                  {u}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {ttsDetectMsg && (
-            <p className="text-xs text-amber-300">{ttsDetectMsg}</p>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Motor principal
-              </label>
-              <select
-                value={ttsConfig.engineMode}
-                onChange={(e) =>
-                  onChangeTtsConfig({
-                    engineMode: e.target.value as
-                      | 'chatterbox'
-                      | 'elevenlabs'
-                      | 'gemini'
-                      | 'custom',
-                  })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
-              >
-                <option value="chatterbox">
-                  Render / Chatterbox (tts-delivery.onrender.com)
-                </option>
-                <option value="elevenlabs">
-                  ElevenLabs directo (API Key local)
-                </option>
-                <option value="gemini">
-                  Voz integrada Gemini (sin servidor GPU)
-                </option>
-              </select>
-            </div>
-
-            {ttsConfig.engineMode === 'elevenlabs' ? (
-              <div className="rounded-lg border border-slate-800 bg-[#0d1117] px-3.5 py-2.5 flex flex-col justify-center space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-200">
-                    ElevenLabs API · Voces clonadas
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleLoadElevenLabsVoices(true)}
-                    disabled={loadingEleven}
-                    className="text-xs text-amber-400 hover:text-amber-300 disabled:opacity-50 cursor-pointer"
-                  >
-                    {loadingEleven ? 'Cargando...' : 'Actualizar voces'}
-                  </button>
-                </div>
-                <p className="text-xs text-slate-400">
-                  {serverInfo?.hasElevenLabsKey
-                    ? elevenVoices.length > 0
-                      ? `${elevenVoices.length} voces disponibles en tu cuenta.`
-                      : 'ELEVENLABS_API_KEY activa en el servidor.'
-                    : 'Falta ELEVENLABS_API_KEY en el archivo .env de tu VPS.'}
-                </p>
-                {elevenError && (
-                  <p className="text-xs text-red-300">{elevenError}</p>
-                )}
-              </div>
-            ) : (
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  URL de tu servidor Chatterbox / Render
-                </label>
-                <input
-                  type="text"
-                  value={ttsConfig.endpointUrl}
-                  onChange={(e) =>
-                    onChangeTtsConfig({ endpointUrl: e.target.value })
-                  }
-                  placeholder={
-                    serverInfo?.chatterboxUrlConfigured ||
-                    'https://tts-delivery.onrender.com (o http://127.0.0.1:8004)'
-                  }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Qué texto leer en voz alta
-              </label>
-              <select
-                value={ttsConfig.textFilter}
-                onChange={(e) =>
-                  onChangeTtsConfig({
-                    textFilter: e.target.value as
-                      | 'all'
-                      | 'dialogue_only'
-                      | 'strip_asterisks',
-                  })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
-              >
-                <option value="strip_asterisks">
-                  Quitar *acciones* (leer narración y diálogo)
-                </option>
-                <option value="dialogue_only">Solo texto entre "comillas"</option>
-                <option value="all">Leer todo el mensaje completo</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Voz por defecto de respaldo
-              </label>
-              <select
-                value={ttsConfig.defaultVoiceId}
-                onChange={(e) =>
-                  onChangeTtsConfig({ defaultVoiceId: e.target.value })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
-              >
-                {renderVoices.length > 0 && (
-                  <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
-                    {renderVoices.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name} (Render)
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {elevenVoices.length > 0 && (
-                  <optgroup label="Tus voces de ElevenLabs">
-                    {elevenVoices.map((v) => (
-                      <option key={v.voice_id} value={v.voice_id}>
-                        {v.name} ({v.category === 'cloned' ? 'Clonada' : v.category})
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                <optgroup label="Voces integradas (Gemini / Render)">
-                  {PRESET_VOICES.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
-            </div>
-          </div>
-
-          <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={ttsConfig.fallbackToGemini}
-              onChange={(e) =>
-                onChangeTtsConfig({ fallbackToGemini: e.target.checked })
-              }
-              className="accent-amber-500 w-4 h-4"
-            />
-            <span>
-              Si Chatterbox no está encendido o falta CHATTERBOX_URL, usar automáticamente la voz integrada de Gemini como respaldo.
-            </span>
-          </label>
-
-          {/* Live Voice Test */}
-          <div className="pt-4 border-t border-slate-800 space-y-3">
-            <label className="block text-xs font-medium text-slate-300">
-              Probar voz actual de {activeCharacter.name} (
-              {activeCharacter.voiceWavFile || activeCharacter.voiceId})
-            </label>
-            <div className="flex flex-col sm:flex-row gap-3">
-              <input
-                type="text"
-                value={testPhrase}
-                onChange={(e) => setTestPhrase(e.target.value)}
-                className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
-              />
-              <button
-                type="button"
-                onClick={() => void handleRunTtsTest()}
-                disabled={testingTts || !testPhrase.trim()}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {testingTts ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Play className="w-3.5 h-3.5" />
-                )}
-                <span>{testingTts ? 'Generando...' : 'Probar voz'}</span>
-              </button>
-            </div>
-
-            {testResult && (
-              <div
-                className={`rounded-lg border px-4 py-3 text-xs space-y-2 ${
-                  testResult.ok
-                    ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
-                    : 'border-red-800/70 bg-red-950/40 text-red-200'
-                }`}
-              >
-                <p className="font-mono-tabular">{testResult.message}</p>
-                {testResult.audioUrl && (
-                  <audio
-                    controls
-                    src={testResult.audioUrl}
-                    className="w-full h-9"
-                  />
-                )}
-              </div>
-            )}
-          </div>
-        </section>
 
         {/* Chat Model Configuration (Gemini Integrado, Ollama / Google Colab u OpenRouter) */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
@@ -1267,6 +807,28 @@ export function SettingsView({
               )}
               <button
                 type="button"
+                onClick={handleUseLocalOllama}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
+                  !usingGemini && !usingOpenRouter
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-500'
+                }`}
+              >
+                Usar Ollama / Llama / Colab
+              </button>
+              <button
+                type="button"
+                onClick={handleUseOpenRouterGemma}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
+                  usingOpenRouter
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                }`}
+              >
+                Usar OpenRouter ({DEFAULT_OPENROUTER_MODEL})
+              </button>
+              <button
+                type="button"
                 onClick={handleUseGeminiIntegrado}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
                   usingGemini
@@ -1274,60 +836,34 @@ export function SettingsView({
                     : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
                 }`}
               >
-                Usar Gemini Integrado (200 OK)
+                Usar Gemini Integrado
               </button>
               <button
                 type="button"
-                onClick={handleUseLocalOllama}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-                  !usingGemini && !usingOpenRouter
-                    ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                    : 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-500'
-                }`}
+                onClick={() => void handleDetectOllamaModels()}
+                disabled={detectingModels || autodetectingModel || validatingModel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 disabled:opacity-50 cursor-pointer"
               >
-                Usar Ollama / Colab
+                {detectingModels && <Loader2 className="w-3 h-3 animate-spin" />}
+                <span>
+                  {usingOpenRouter ? 'Listar modelos OpenRouter' : 'Listar /api/tags'}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={handleUseOpenRouterGemma}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-                  usingOpenRouter
-                    ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                    : 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
-                }`}
-              >
-                Usar OpenRouter ({DEFAULT_OPENROUTER_MODEL})
-              </button>
-              {!usingGemini && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void handleDetectOllamaModels()}
-                    disabled={detectingModels || autodetectingModel || validatingModel}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 disabled:opacity-50 cursor-pointer"
-                  >
-                    {detectingModels && <Loader2 className="w-3 h-3 animate-spin" />}
-                    <span>
-                      {usingOpenRouter ? 'Listar modelos OpenRouter' : 'Listar /api/tags'}
-                    </span>
-                  </button>
-                  {!usingOpenRouter && (
-                    <button
-                      type="button"
-                      onClick={() => void handleValidateOllamaModel()}
-                      disabled={validatingModel || detectingModels || autodetectingModel}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
-                    >
-                      {validatingModel && <Loader2 className="w-3 h-3 animate-spin" />}
-                      <span>Validar modelo (/api/tags)</span>
-                    </button>
-                  )}
-                </>
+              {!usingOpenRouter && (
+                <button
+                  type="button"
+                  onClick={() => void handleValidateOllamaModel()}
+                  disabled={validatingModel || detectingModels || autodetectingModel}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {validatingModel && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>Validar modelo (/api/tags)</span>
+                </button>
               )}
             </div>
 
             {/* Alert from server /api/config or explicit /api/chat/validate-model */}
-            {!usingGemini && !usingOpenRouter && (modelValidation || serverInfo?.customChatModelAlert) && (
+            {!usingOpenRouter && (modelValidation || serverInfo?.customChatModelAlert) && (
               <div
                 className={`rounded-lg border px-4 py-3 text-xs space-y-2 ${
                   modelValidation
@@ -1456,8 +992,8 @@ export function SettingsView({
               </div>
             )}
 
-            {usingGemini ? (
-              <div className="space-y-3">
+            {usingGemini && (
+              <div className="space-y-3 rounded-lg border border-slate-800 bg-[#0d1117]/70 p-3.5">
                 <p
                   className={`text-xs rounded-lg px-3 py-2 border ${
                     serverInfo?.hasGeminiKey
@@ -1466,7 +1002,7 @@ export function SettingsView({
                   }`}
                 >
                   {serverInfo?.hasGeminiKey
-                    ? 'GEMINI_API_KEY activa en el servidor. Listo para responder 200 OK sin depender de Ollama o túneles temporales.'
+                    ? 'Proveedor activo: Gemini Integrado. Podés cambiar a Ollama / Llama o Colab en cualquier momento usando el selector o los botones de arriba.'
                     : 'Falta GEMINI_API_KEY en el servidor.'}
                 </p>
                 <div>
@@ -1487,137 +1023,159 @@ export function SettingsView({
                     }
                     className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
                   >
-                    <option value="gemini-4-hydrogen">gemini-4-hydrogen (Recomendado)</option>
-                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Rápido / Lite)</option>
-                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Alta disponibilidad)</option>
+                    <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
                   </select>
                 </div>
               </div>
-            ) : (
-              <>
-                {usingOpenRouter && (
-                  <p
-                    className={`text-xs rounded-lg px-3 py-2 border ${
-                      serverInfo?.hasOpenRouterKey
-                        ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
-                        : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
-                    }`}
-                  >
-                    {serverInfo?.hasOpenRouterKey ? (
-                      <>
-                        <span className="font-mono-tabular font-semibold">OPENROUTER_API_KEY</span>{' '}
-                        vinculada en el servidor. Listo para probar conexión o chatear.
-                      </>
-                    ) : (
-                      <>
-                        Falta <span className="font-mono-tabular">OPENROUTER_API_KEY</span> en el archivo{' '}
-                        <span className="font-mono-tabular">.env</span> del servidor para autenticar OpenRouter.
-                      </>
-                    )}
-                  </p>
-                )}
+            )}
 
-                {!usingOpenRouter && (
-                  <p className="text-xs text-slate-400">
-                    Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama local o la URL de túnel de Google Colab (<span className="font-mono-tabular text-slate-300">https://...trycloudflare.com</span> / <span className="font-mono-tabular text-slate-300">ngrok</span>). Nota: las URLs rápidas de Colab cambian cuando se reinicia el cuaderno.
-                  </p>
-                )}
+            <>
+              {usingOpenRouter && (
+                <p
+                  className={`text-xs rounded-lg px-3 py-2 border ${
+                    serverInfo?.hasOpenRouterKey
+                      ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
+                      : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
+                  }`}
+                >
+                  {serverInfo?.hasOpenRouterKey ? (
+                    <>
+                      <span className="font-mono-tabular font-semibold">OPENROUTER_API_KEY</span>{' '}
+                      vinculada en el servidor. Listo para probar conexión o chatear.
+                    </>
+                  ) : (
+                    <>
+                      Falta <span className="font-mono-tabular">OPENROUTER_API_KEY</span> en el archivo{' '}
+                      <span className="font-mono-tabular">.env</span> del servidor para autenticar OpenRouter.
+                    </>
+                  )}
+                </p>
+              )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama o Google Colab'}
-                    </label>
-                    <input
-                      type="url"
-                      value={chatConfig.customBaseUrl}
-                      onChange={(e) =>
-                        onChangeChatConfig({
-                          provider: 'custom',
-                          customBaseUrl: e.target.value,
-                        })
-                      }
-                      placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
+              {!usingOpenRouter && (
+                <p className="text-xs text-slate-400">
+                  Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama local (en tu PC o VPS) o la URL de túnel de Google Colab (<span className="font-mono-tabular text-slate-300">https://...trycloudflare.com</span>). Nota: desde el preview web de AI Studio en la nube, <span className="font-mono-tabular text-slate-300">127.0.0.1:11434</span> no llega a tu máquina salvo que uses un túnel HTTPS o lo abras directo en tu VPS puerto 8010.
+                </p>
+              )}
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Nombre exacto del modelo (verificado en /api/tags)
-                    </label>
-                    <input
-                      type="text"
-                      value={chatConfig.customModel}
-                      onChange={(e) =>
-                        onChangeChatConfig({
-                          provider: 'custom',
-                          customModel: e.target.value,
-                        })
-                      }
-                      placeholder={
-                        usingOpenRouter
-                          ? DEFAULT_OPENROUTER_MODEL
-                          : serverInfo?.envCustomChatModel || serverInfo?.defaultCustomModel || 'llama3.2:3b'
-                      }
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama o Google Colab'}
+                  </label>
+                  <input
+                    type="url"
+                    value={chatConfig.customBaseUrl}
+                    onChange={(e) =>
+                      onChangeChatConfig({
+                        provider: 'custom',
+                        customBaseUrl: e.target.value,
+                      })
+                    }
+                    placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  />
                 </div>
 
-                {usingOpenRouter && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Preset opcional de OpenRouter (si el slug no existe en tu cuenta, se usa el modelo base automáticamente)
-                    </label>
-                    <input
-                      type="text"
-                      value={chatConfig.openrouterPreset || ''}
-                      onChange={(e) =>
-                        onChangeChatConfig({
-                          openrouterPreset: e.target.value,
-                        })
-                      }
-                      placeholder="roly-prosa-gema"
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Modelo Llama / Qwen / Custom (verificado en /api/tags)
+                  </label>
+                  <input
+                    type="text"
+                    value={chatConfig.customModel}
+                    onChange={(e) =>
+                      onChangeChatConfig({
+                        provider: 'custom',
+                        customModel: e.target.value,
+                      })
+                    }
+                    placeholder={
+                      usingOpenRouter
+                        ? DEFAULT_OPENROUTER_MODEL
+                        : serverInfo?.envCustomChatModel || serverInfo?.defaultCustomModel || 'llama3.2:3b'
+                    }
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
 
-                {detectedModels.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-xs text-slate-400">
-                      Modelos disponibles en /api/tags (clic para elegir):
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {detectedModels.map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => {
-                            onChangeChatConfig({ provider: 'custom', customModel: m });
-                            if (!usingOpenRouter) {
-                              void handleValidateOllamaModel(chatConfig.customBaseUrl, m);
-                            }
-                          }}
-                          className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
-                            chatConfig.customModel === m
-                              ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
-                              : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
-                          }`}
-                        >
-                          {m}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+              {!usingOpenRouter && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400 mr-1">Modelos Llama / Qwen frecuentes:</span>
+                  {['llama3.2:3b', 'llama3.1:8b', 'llama3:8b', 'qwen2.5:14b', 'qwen2.5:7b', 'qwen-uncensored'].map((mName) => (
+                    <button
+                      key={mName}
+                      type="button"
+                      onClick={() => {
+                        onChangeChatConfig({ provider: 'custom', customModel: mName });
+                      }}
+                      className={`px-2 py-1 text-[11px] font-mono-tabular rounded border cursor-pointer ${
+                        chatConfig.provider === 'custom' && chatConfig.customModel === mName
+                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                          : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      {mName}
+                    </button>
+                  ))}
+                </div>
+              )}
 
-                {modelDetectError && (
-                  <p className="text-xs text-amber-300">{modelDetectError}</p>
-                )}
-              </>
-            )}
+              {usingOpenRouter && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Preset opcional de OpenRouter (si el slug no existe en tu cuenta, se usa el modelo base automáticamente)
+                  </label>
+                  <input
+                    type="text"
+                    value={chatConfig.openrouterPreset || ''}
+                    onChange={(e) =>
+                      onChangeChatConfig({
+                        openrouterPreset: e.target.value,
+                      })
+                    }
+                    placeholder="roly-prosa-gema"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              )}
+
+              {detectedModels.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs text-slate-400">
+                    Modelos disponibles en /api/tags (clic para elegir):
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {detectedModels.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          onChangeChatConfig({ provider: 'custom', customModel: m });
+                          if (!usingOpenRouter) {
+                            void handleValidateOllamaModel(chatConfig.customBaseUrl, m);
+                          }
+                        }}
+                        className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
+                          chatConfig.customModel === m
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                            : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {modelDetectError && (
+                <p className="text-xs text-amber-300">{modelDetectError}</p>
+              )}
+            </>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -2070,6 +1628,486 @@ export function SettingsView({
             </div>
           </div>
         </section>
+        {/* Chatterbox & Voice Setup */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <Volume2 className="w-4 h-4 text-amber-400" />
+            <span>Motor de Voz (Chatterbox .wav + Voz Integrada)</span>
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
+            <label className="block text-xs font-medium text-slate-300">
+              Selector preguardado de Voz (sin escribir enlace)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={matchedTtsPreset?.id || ''}
+                onChange={(e) => {
+                  const found = motorPresets.ttsPresets.find(
+                    (p) => p.id === e.target.value
+                  );
+                  if (!found) return;
+                  onChangeTtsConfig({
+                    engineMode: found.engineMode,
+                    endpointUrl: found.endpointUrl,
+                  });
+                }}
+                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="">Personalizado / Manual</option>
+                {motorPresets.ttsPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              {matchedTtsPreset && !matchedTtsPreset.isBuiltin && onChangeMotorPresets && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeMotorPresets({
+                      ...motorPresets,
+                      ttsPresets: motorPresets.ttsPresets.filter(
+                        (p) => p.id !== matchedTtsPreset.id
+                      ),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs rounded-lg border border-red-800/60 text-red-300 hover:bg-red-950/40 cursor-pointer"
+                  title="Quitar del selector"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {onChangeMotorPresets && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newTtsPresetLabel}
+                  onChange={(e) => setNewTtsPresetLabel(e.target.value)}
+                  placeholder="Nombre para guardar enlace actual (ej. Chatterbox VPS)..."
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveTtsPreset}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>Guardar en selector</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleDetectChatterbox()}
+              disabled={detectingTts}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+            >
+              {detectingTts && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>Detectar Chatterbox en la VPS</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeTtsConfig({
+                  engineMode: 'chatterbox',
+                  endpointUrl: 'http://127.0.0.1:8004',
+                })
+              }
+              className="px-3 py-1.5 text-xs rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 cursor-pointer"
+            >
+              Usar local :8004
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeTtsConfig({
+                  engineMode: 'chatterbox',
+                  endpointUrl: 'https://tts-delivery.onrender.com',
+                })
+              }
+              className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
+                ttsConfig.engineMode === 'chatterbox' &&
+                ttsConfig.endpointUrl.includes('tts-delivery.onrender.com')
+                  ? 'border-amber-400 bg-amber-500 text-slate-950 font-semibold'
+                  : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600'
+              }`}
+            >
+              Usar Render (tts-delivery.onrender.com)
+            </button>
+          </div>
+
+          {detectedTtsUrls.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {detectedTtsUrls.map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  onClick={() =>
+                    onChangeTtsConfig({ engineMode: 'chatterbox', endpointUrl: u })
+                  }
+                  className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
+                    ttsConfig.endpointUrl === u
+                      ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                      : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
+                  }`}
+                >
+                  {u}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {ttsDetectMsg && (
+            <p className="text-xs text-amber-300">{ttsDetectMsg}</p>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Motor principal
+              </label>
+              <select
+                value={ttsConfig.engineMode}
+                onChange={(e) =>
+                  onChangeTtsConfig({
+                    engineMode: e.target.value as
+                      | 'chatterbox'
+                      | 'elevenlabs'
+                      | 'gemini'
+                      | 'custom',
+                  })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="chatterbox">
+                  Render / Chatterbox (tts-delivery.onrender.com)
+                </option>
+                <option value="elevenlabs">
+                  ElevenLabs directo (API Key local)
+                </option>
+                <option value="gemini">
+                  Voz integrada Gemini (sin servidor GPU)
+                </option>
+              </select>
+            </div>
+
+            {ttsConfig.engineMode === 'elevenlabs' ? (
+              <div className="rounded-lg border border-slate-800 bg-[#0d1117] px-3.5 py-2.5 flex flex-col justify-center space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-200">
+                    ElevenLabs API · Voces clonadas
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadElevenLabsVoices(true)}
+                    disabled={loadingEleven}
+                    className="text-xs text-amber-400 hover:text-amber-300 disabled:opacity-50 cursor-pointer"
+                  >
+                    {loadingEleven ? 'Cargando...' : 'Actualizar voces'}
+                  </button>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {serverInfo?.hasElevenLabsKey
+                    ? elevenVoices.length > 0
+                      ? `${elevenVoices.length} voces disponibles en tu cuenta.`
+                      : 'ELEVENLABS_API_KEY activa en el servidor.'
+                    : 'Falta ELEVENLABS_API_KEY en el archivo .env de tu VPS.'}
+                </p>
+                {elevenError && (
+                  <p className="text-xs text-red-300">{elevenError}</p>
+                )}
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  URL de tu servidor Chatterbox / Render
+                </label>
+                <input
+                  type="text"
+                  value={ttsConfig.endpointUrl}
+                  onChange={(e) =>
+                    onChangeTtsConfig({ endpointUrl: e.target.value })
+                  }
+                  placeholder={
+                    serverInfo?.chatterboxUrlConfigured ||
+                    'https://tts-delivery.onrender.com (o http://127.0.0.1:8004)'
+                  }
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Qué texto leer en voz alta
+              </label>
+              <select
+                value={ttsConfig.textFilter}
+                onChange={(e) =>
+                  onChangeTtsConfig({
+                    textFilter: e.target.value as
+                      | 'all'
+                      | 'dialogue_only'
+                      | 'strip_asterisks',
+                  })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="strip_asterisks">
+                  Quitar *acciones* (leer narración y diálogo)
+                </option>
+                <option value="dialogue_only">Solo texto entre "comillas"</option>
+                <option value="all">Leer todo el mensaje completo</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Voz por defecto de respaldo
+              </label>
+              <select
+                value={ttsConfig.defaultVoiceId}
+                onChange={(e) =>
+                  onChangeTtsConfig({ defaultVoiceId: e.target.value })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                {renderVoices.length > 0 && (
+                  <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
+                    {renderVoices.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} (Render)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {elevenVoices.length > 0 && (
+                  <optgroup label="Tus voces de ElevenLabs">
+                    {elevenVoices.map((v) => (
+                      <option key={v.voice_id} value={v.voice_id}>
+                        {v.name} ({v.category === 'cloned' ? 'Clonada' : v.category})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Voces integradas (Gemini / Render)">
+                  {PRESET_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ttsConfig.fallbackToGemini}
+              onChange={(e) =>
+                onChangeTtsConfig({ fallbackToGemini: e.target.checked })
+              }
+              className="accent-amber-500 w-4 h-4"
+            />
+            <span>
+              Si Chatterbox no está encendido o falta CHATTERBOX_URL, usar automáticamente la voz integrada de Gemini como respaldo.
+            </span>
+          </label>
+
+          {/* Live Voice Test */}
+          <div className="pt-4 border-t border-slate-800 space-y-3">
+            <label className="block text-xs font-medium text-slate-300">
+              Probar voz actual de {activeCharacter.name} (
+              {activeCharacter.voiceWavFile || activeCharacter.voiceId})
+            </label>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input
+                type="text"
+                value={testPhrase}
+                onChange={(e) => setTestPhrase(e.target.value)}
+                className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+              <button
+                type="button"
+                onClick={() => void handleRunTtsTest()}
+                disabled={testingTts || !testPhrase.trim()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {testingTts ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
+                <span>{testingTts ? 'Generando...' : 'Probar voz'}</span>
+              </button>
+            </div>
+
+            {testResult && (
+              <div
+                className={`rounded-lg border px-4 py-3 text-xs space-y-2 ${
+                  testResult.ok
+                    ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
+                    : 'border-red-800/70 bg-red-950/40 text-red-200'
+                }`}
+              >
+                <p className="font-mono-tabular">{testResult.message}</p>
+                {testResult.audioUrl && (
+                  <audio
+                    controls
+                    src={testResult.audioUrl}
+                    className="w-full h-9"
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Single-File Unified Workspace */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <FileJson className="w-4 h-4 text-amber-400" />
+              <span>Un solo archivo para rellenar y cargar todo</span>
+            </div>
+
+            <a
+              href="/mundo-unificado.json"
+              download="mundo-unificado.json"
+              className="text-xs text-amber-400 hover:text-amber-300"
+            >
+              Descargar plantilla limpia
+            </a>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={onExportUnifiedJson}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Descargar todo en 1 JSON</span>
+            </button>
+
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                void handleLoadFile(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Cargar archivo JSON completo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void onRestoreStarterCami()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800/70 text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Restaurar Cami + Mundo de Cami</span>
+            </button>
+
+            {!confirmResetZero ? (
+              <button
+                type="button"
+                onClick={() => setConfirmResetZero(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-red-800/60 text-red-300 hover:bg-red-950/40 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Borrar todo y empezar de cero</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onResetFromZero().then(() => {
+                      setConfirmResetZero(false);
+                      setBundleMsg({
+                        ok: true,
+                        text: 'Se borró todo. Empezaste limpio desde cero con tu perfil de usuario.',
+                      });
+                    });
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-500 cursor-pointer"
+                >
+                  Confirmar borrado total
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetZero(false)}
+                  className="px-3 py-2 text-xs rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-300">
+                O pega / edita aquí tu JSON único directamente:
+              </label>
+              <button
+                type="button"
+                onClick={() => setJsonDraft(unifiedJsonPreview)}
+                className="text-xs text-slate-400 hover:text-amber-300 cursor-pointer"
+              >
+                Cargar JSON actual para editar
+              </button>
+            </div>
+            <textarea
+              value={jsonDraft}
+              onChange={(e) => setJsonDraft(e.target.value)}
+              rows={6}
+              placeholder='Pega aquí el contenido de mundo-unificado.json...'
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={!jsonDraft.trim()}
+                onClick={handleApplyPastedJson}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+              >
+                Aplicar JSON pegado
+              </button>
+            </div>
+          </div>
+
+          {bundleMsg && (
+            <div
+              className={`rounded-lg border px-4 py-3 text-xs ${
+                bundleMsg.ok
+                  ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
+                  : 'border-red-800/70 bg-red-950/40 text-red-200'
+              }`}
+            >
+              {bundleMsg.text}
+            </div>
+          )}
+        </section>
+
       </div>
     </div>
   );

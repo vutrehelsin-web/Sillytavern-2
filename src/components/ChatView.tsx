@@ -1257,7 +1257,7 @@ export function ChatView({
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg hover:bg-white/5 text-[#f2f2f2] cursor-pointer"
                   >
                     <Sliders className="w-4 h-4 text-[#f2f2f2]/70" />
-                    <span>Archivo Único y TTS / OpenRouter</span>
+                    <span>Motores (Llama / SD / Voz) y Backup</span>
                   </button>
                 </div>
               </div>
