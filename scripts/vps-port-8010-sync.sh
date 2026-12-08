@@ -159,13 +159,28 @@ if command -v systemctl >/dev/null 2>&1; then
   echo "--- systemd (unidades relacionadas) ---"
   systemctl list-units --type=service --state=running --no-pager 2>/dev/null | grep -iE 'silly|tavern|ai-stack|node|voice' || echo "(ninguna unidad coincidente visible)"
   if [[ -n "$ACTIVE_PID" && -r "/proc/${ACTIVE_PID}/cgroup" ]]; then
-    UNIT_FROM_CGROUP="$(grep -oE '[A-Za-z0-9_.@-]+\.service' "/proc/${ACTIVE_PID}/cgroup" | head -n1 || true)"
+    UNIT_FROM_CGROUP="$(grep -oE 'system\.slice/[A-Za-z0-9_.@-]+\.service' "/proc/${ACTIVE_PID}/cgroup" | head -n1 | cut -d/ -f2 || true)"
+    if [[ -z "$UNIT_FROM_CGROUP" ]]; then
+      UNIT_FROM_CGROUP="$(grep -oE '[A-Za-z0-9_.@-]+\.service' "/proc/${ACTIVE_PID}/cgroup" | grep -vE '^user@[0-9]+\.service$' | head -n1 || true)"
+    fi
     if [[ -n "$UNIT_FROM_CGROUP" ]]; then
       MANAGER="systemd"
       MANAGER_REF="$UNIT_FROM_CGROUP"
       UNIT_WORKDIR="$(systemctl show "$UNIT_FROM_CGROUP" -p WorkingDirectory --value 2>/dev/null || true)"
       [[ -z "$ACTIVE_CWD" && -n "$UNIT_WORKDIR" ]] && ACTIVE_CWD="$UNIT_WORKDIR"
     fi
+  fi
+  if [[ "$MANAGER" == "desconocido" && -n "$TARGET_DIR" ]]; then
+    for unit_name in $(systemctl list-unit-files --type=service --no-legend 2>/dev/null | awk '{print $1}' | grep -iE 'silly|tavern|ai-stack|voice' || true); do
+      unit_wd="$(systemctl show "$unit_name" -p WorkingDirectory --value 2>/dev/null || true)"
+      unit_exec="$(systemctl show "$unit_name" -p ExecStart --value 2>/dev/null || true)"
+      if [[ "$unit_wd" == "$TARGET_DIR" || "$unit_exec" == *"$TARGET_DIR"* ]]; then
+        MANAGER="systemd"
+        MANAGER_REF="$unit_name"
+        [[ -z "$ACTIVE_CWD" && -n "$unit_wd" ]] && ACTIVE_CWD="$unit_wd"
+        break
+      fi
+    done
   fi
 fi
 
@@ -362,7 +377,7 @@ if [[ "$NODE_MAJOR" -lt 22 ]]; then
   START_RUNNER="${TGT_REAL}/node_modules/.bin/tsx"
 fi
 
-echo "5/5 Reiniciando el servicio en puerto ${PORT_TARGET} (${MANAGER})..."
+echo "5/5 Reiniciando el servicio en puerto ${PORT_TARGET} (${MANAGER}${MANAGER_REF:+: $MANAGER_REF})..."
 case "$MANAGER" in
   pm2)
     PM2_EXEC="$(node -e '
@@ -409,14 +424,38 @@ case "$MANAGER" in
     ;;
 esac
 
-sleep 2
 echo ""
-echo "Verificando http://127.0.0.1:${PORT_TARGET}/api/config ..."
-curl -fsS "http://127.0.0.1:${PORT_TARGET}/api/config" | head -c 400 || {
+echo "Verificando http://127.0.0.1:${PORT_TARGET}/api/config (esperando hasta 15s)..."
+HEALTH_OUT=""
+HEALTH_OK=0
+for attempt in $(seq 1 15); do
+  if HEALTH_OUT="$(curl -fsS --max-time 2 "http://127.0.0.1:${PORT_TARGET}/api/config" 2>/dev/null)"; then
+    HEALTH_OK=1
+    break
+  fi
+  sleep 1
+done
+
+if [[ "$HEALTH_OK" -eq 1 ]]; then
+  printf '%s\n' "$HEALTH_OUT" | head -c 400
   echo ""
-  echo "Aviso: el servicio aún está levantando o el gestor apunta a un entrypoint antiguo (ej. server.js en vez de 'npm start')."
-  echo "Revisa que PM2/systemd ejecute: node server.ts --port=${PORT_TARGET} --prod"
+else
+  echo ""
+  echo "Error: http://127.0.0.1:${PORT_TARGET}/api/config no respondió tras 15s."
+  if [[ "$MANAGER" == "systemd" && -n "$MANAGER_REF" ]]; then
+    echo "--- Diagnóstico systemd ($MANAGER_REF) ---"
+    systemctl show "$MANAGER_REF" -p WorkingDirectory -p ExecStart -p ActiveState -p SubState 2>/dev/null || true
+    systemctl status "$MANAGER_REF" --no-pager -l 2>/dev/null | head -n 25 || true
+    echo "--- Últimas líneas de journalctl ($MANAGER_REF) ---"
+    journalctl -u "$MANAGER_REF" -n 30 --no-pager 2>/dev/null || true
+  elif [[ "$MANAGER" == "pm2" && -n "$MANAGER_REF" ]]; then
+    echo "--- Últimas líneas de PM2 ($MANAGER_REF) ---"
+    pm2 logs "$MANAGER_REF" --lines 30 --nostream 2>/dev/null || true
+  elif [[ -f "$TGT_REAL/data/server-8010.log" ]]; then
+    echo "--- Últimas líneas de data/server-8010.log ---"
+    tail -n 30 "$TGT_REAL/data/server-8010.log" || true
+  fi
   exit 1
-}
+fi
 echo ""
 echo "Listo. Respaldo guardado en: ${BACKUP_DIR}"
