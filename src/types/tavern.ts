@@ -19,6 +19,9 @@ export interface WorldInfo {
   name: string;
   description: string;
   entries: LorebookEntry[];
+  preferredChatPresetId?: string;
+  preferredImagePresetId?: string;
+  preferredTtsPresetId?: string;
 }
 
 export interface CharacterCard {
@@ -169,6 +172,44 @@ export interface ImageGenConfig {
   samplerName: string;
   stylePrompt: string;
   negativePrompt: string;
+}
+
+export interface SavedChatMotorPreset {
+  id: string;
+  label: string;
+  provider: ChatProvider;
+  geminiModel?: ChatModelConfig['geminiModel'];
+  customBaseUrl?: string;
+  customModel?: string;
+  openrouterPreset?: string;
+  isBuiltin?: boolean;
+}
+
+export interface SavedImageMotorPreset {
+  id: string;
+  label: string;
+  source: ImageGenSource;
+  endpointUrl: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfgScale?: number;
+  samplerName?: string;
+  isBuiltin?: boolean;
+}
+
+export interface SavedTtsMotorPreset {
+  id: string;
+  label: string;
+  engineMode: TtsEngineMode;
+  endpointUrl: string;
+  isBuiltin?: boolean;
+}
+
+export interface MotorPresetCollection {
+  chatPresets: SavedChatMotorPreset[];
+  imagePresets: SavedImageMotorPreset[];
+  ttsPresets: SavedTtsMotorPreset[];
 }
 
 export interface ServerConfigInfo {

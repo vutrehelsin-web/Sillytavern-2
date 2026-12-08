@@ -7,6 +7,7 @@ import type {
   ChatModelConfig,
   ChatSession,
   ImageGenConfig,
+  MotorPresetCollection,
   SceneState,
   ServerConfigInfo,
   TtsConfig,
@@ -22,9 +23,11 @@ import {
   createBlankWorkspaceState,
   DEFAULT_CHAT_CONFIG,
   DEFAULT_IMAGE_GEN_CONFIG,
+  DEFAULT_MOTOR_PRESET_COLLECTION,
   DEFAULT_TTS_CONFIG,
   DEFAULT_USER_PERSONA,
   DEFAULT_WORLDS,
+  mergeMotorPresetCollection,
   PRESET_CHARACTERS,
 } from './data/presets';
 import { Avatar } from './components/Avatar';
@@ -82,6 +85,7 @@ const STORAGE_KEYS = {
   ttsConfig: 'stv_v2_tts_config',
   chatConfig: 'stv_v2_chat_config',
   imageConfig: 'stv_v2_image_config',
+  motorPresets: 'stv_v2_motor_presets',
 };
 
 function readStored<T>(key: string, fallback: T): T {
@@ -163,6 +167,11 @@ export default function App() {
     ...DEFAULT_IMAGE_GEN_CONFIG,
     ...readStored(STORAGE_KEYS.imageConfig, DEFAULT_IMAGE_GEN_CONFIG),
   }));
+  const [motorPresets, setMotorPresets] = useState<MotorPresetCollection>(() =>
+    mergeMotorPresetCollection(
+      readStored(STORAGE_KEYS.motorPresets, DEFAULT_MOTOR_PRESET_COLLECTION)
+    )
+  );
   const [sessions, setSessions] = useState<Record<string, ChatSession>>(() =>
     readStored(STORAGE_KEYS.sessions, {})
   );
@@ -319,6 +328,10 @@ export default function App() {
   }, [imageConfig]);
 
   useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.motorPresets, JSON.stringify(motorPresets));
+  }, [motorPresets]);
+
+  useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions));
   }, [sessions]);
 
@@ -337,20 +350,20 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [unifiedBundle, serverHydrated]);
 
-  // Sync ttsConfig, chatConfig & imageConfig to server so config persists across devices
+  // Sync ttsConfig, chatConfig, imageConfig & motorPresets to server so config persists across devices
   useEffect(() => {
     if (!settingsHydrated) return;
     const timer = setTimeout(() => {
       void apiFetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ttsConfig, chatConfig, imageConfig }),
+        body: JSON.stringify({ ttsConfig, chatConfig, imageConfig, motorPresets }),
       }).catch(() => {
         // Ignore offline/transient save error
       });
     }, 500);
     return () => clearTimeout(timer);
-  }, [ttsConfig, chatConfig, imageConfig, settingsHydrated]);
+  }, [ttsConfig, chatConfig, imageConfig, motorPresets, settingsHydrated]);
 
   // Initialize Telegram Mini App SDK (safe no-op in regular browsers)
   useEffect(() => initTelegramMiniApp(), []);
@@ -374,6 +387,7 @@ export default function App() {
               ttsConfig?: Partial<TtsConfig>;
               chatConfig?: Partial<ChatModelConfig>;
               imageConfig?: Partial<ImageGenConfig>;
+              motorPresets?: Partial<MotorPresetCollection>;
             };
           } | null,
         ]) => {
@@ -386,6 +400,26 @@ export default function App() {
           const savedTts = settingsData?.settings?.ttsConfig;
           const savedChat = settingsData?.settings?.chatConfig;
           const savedImage = settingsData?.settings?.imageConfig;
+          const savedMotorPresets = settingsData?.settings?.motorPresets;
+
+          if (savedMotorPresets) {
+            setMotorPresets((prev) =>
+              mergeMotorPresetCollection({
+                chatPresets: [
+                  ...(savedMotorPresets.chatPresets || []),
+                  ...prev.chatPresets.filter((p) => !p.isBuiltin),
+                ],
+                imagePresets: [
+                  ...(savedMotorPresets.imagePresets || []),
+                  ...prev.imagePresets.filter((p) => !p.isBuiltin),
+                ],
+                ttsPresets: [
+                  ...(savedMotorPresets.ttsPresets || []),
+                  ...prev.ttsPresets.filter((p) => !p.isBuiltin),
+                ],
+              })
+            );
+          }
 
           if (savedImage || configData?.defaultImageEndpointUrl) {
             setImageConfig((prev) => ({
@@ -702,6 +736,66 @@ export default function App() {
     }
   };
 
+  const resolveMotorsForCharacter = useCallback(
+    (char: CharacterCard) => {
+      const world = worlds.find((w) => w.id === char.worldId);
+      const chatPreset = world?.preferredChatPresetId
+        ? motorPresets.chatPresets.find((p) => p.id === world.preferredChatPresetId)
+        : undefined;
+      const imagePreset = world?.preferredImagePresetId
+        ? motorPresets.imagePresets.find((p) => p.id === world.preferredImagePresetId)
+        : undefined;
+      const ttsPreset = world?.preferredTtsPresetId
+        ? motorPresets.ttsPresets.find((p) => p.id === world.preferredTtsPresetId)
+        : undefined;
+
+      const resolvedChat: ChatModelConfig = chatPreset
+        ? {
+            ...chatConfig,
+            provider: chatPreset.provider,
+            ...(chatPreset.geminiModel ? { geminiModel: chatPreset.geminiModel } : {}),
+            ...(chatPreset.customBaseUrl !== undefined
+              ? { customBaseUrl: chatPreset.customBaseUrl }
+              : {}),
+            ...(chatPreset.customModel !== undefined
+              ? { customModel: chatPreset.customModel }
+              : {}),
+            ...(chatPreset.openrouterPreset !== undefined
+              ? { openrouterPreset: chatPreset.openrouterPreset }
+              : {}),
+          }
+        : chatConfig;
+
+      const resolvedImage: ImageGenConfig = imagePreset
+        ? {
+            ...imageConfig,
+            source: imagePreset.source,
+            endpointUrl: imagePreset.endpointUrl,
+            ...(imagePreset.width ? { width: imagePreset.width } : {}),
+            ...(imagePreset.height ? { height: imagePreset.height } : {}),
+            ...(imagePreset.steps ? { steps: imagePreset.steps } : {}),
+            ...(imagePreset.cfgScale ? { cfgScale: imagePreset.cfgScale } : {}),
+            ...(imagePreset.samplerName ? { samplerName: imagePreset.samplerName } : {}),
+          }
+        : imageConfig;
+
+      const resolvedTts: TtsConfig = ttsPreset
+        ? {
+            ...ttsConfig,
+            engineMode: ttsPreset.engineMode,
+            endpointUrl: ttsPreset.endpointUrl,
+          }
+        : ttsConfig;
+
+      return {
+        chat: resolvedChat,
+        image: resolvedImage,
+        tts: resolvedTts,
+      };
+    },
+    [worlds, motorPresets, chatConfig, imageConfig, ttsConfig]
+  );
+
   const handlePlayMessageAudio = async (
     cacheKey: string,
     text: string,
@@ -716,12 +810,15 @@ export default function App() {
       return;
     }
 
+    const targetChar = charOverride ?? activeCharacter;
+    const { tts: resolvedTts } = resolveMotorsForCharacter(targetChar);
+
     setLoadingMessageId(cacheKey);
     try {
       const result = await synthesizeSpeechAudio({
         text,
-        character: charOverride ?? activeCharacter,
-        ttsConfig,
+        character: targetChar,
+        ttsConfig: resolvedTts,
       });
       if (result.warning) {
         setAudioWarning(result.warning);
@@ -847,8 +944,10 @@ export default function App() {
       : createDefaultSceneState(char);
 
     const charWorld = worlds.find((w) => w.id === char.worldId);
+    const { chat: effectiveChat, image: effectiveImage } =
+      resolveMotorsForCharacter(char);
     const contextWindow = historyForPrompt
-      .slice(-chatConfig.contextDepth)
+      .slice(-effectiveChat.contextDepth)
       .map((m) => ({
         role: m.role,
         content: applyTavernMacros(
@@ -864,13 +963,13 @@ export default function App() {
         [...historyForPrompt].reverse().find((m) => m.role === 'user')?.swipeIndex ?? 0
       ] ?? '';
 
-    const isGeminiProvider = chatConfig.provider === 'gemini';
-    const customBaseUrl = normalizeChatBaseUrl(chatConfig.customBaseUrl);
+    const isGeminiProvider = effectiveChat.provider === 'gemini';
+    const customBaseUrl = normalizeChatBaseUrl(effectiveChat.customBaseUrl);
     const isOR = isOpenRouterEndpoint(customBaseUrl);
-    const rawChatModel = chatConfig.customModel.trim();
+    const rawChatModel = effectiveChat.customModel.trim();
     const rawStudioModel = studioConfig.active_model.trim();
     const modelName = isGeminiProvider
-      ? chatConfig.geminiModel || 'gemini-4-hydrogen'
+      ? effectiveChat.geminiModel || 'gemini-4-hydrogen'
       : isOR
         ? rawChatModel && rawChatModel !== 'qwen-uncensored'
           ? rawChatModel
@@ -893,13 +992,13 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          provider: chatConfig.provider,
+          provider: effectiveChat.provider,
           model: modelName,
           customBaseUrl,
           allowFallback: true,
-          openrouterPreset: chatConfig.openrouterPreset,
-          temperature: modelParams?.temperature ?? chatConfig.temperature,
-          maxTokens: modelParams?.max_tokens ?? chatConfig.maxTokens,
+          openrouterPreset: effectiveChat.openrouterPreset,
+          temperature: modelParams?.temperature ?? effectiveChat.temperature,
+          maxTokens: modelParams?.max_tokens ?? effectiveChat.maxTokens,
           top_p: modelParams?.top_p,
           top_k: modelParams?.top_k,
           min_p: modelParams?.min_p,
@@ -1078,7 +1177,7 @@ export default function App() {
             character: char,
             sceneState: nextScene,
             trigger: photoTrigger,
-            imageConfig,
+            imageConfig: effectiveImage,
           }),
         })
           .then((res) => (res.ok ? res.json() : null))
@@ -1142,6 +1241,7 @@ export default function App() {
       const currentScene = sceneStates[char.id]
         ? migrateSceneState(sceneStates[char.id], char)
         : createDefaultSceneState(char);
+      const { image: effectiveImage } = resolveMotorsForCharacter(char);
 
       setGeneratingPhoto(true);
       setChatError(null);
@@ -1155,7 +1255,7 @@ export default function App() {
             trigger: 'explicit',
             bypassCooldown: true,
             mode,
-            imageConfig,
+            imageConfig: effectiveImage,
           }),
         });
         const rawText = await res.text();
@@ -1223,7 +1323,7 @@ export default function App() {
         setGeneratingPhoto(false);
       }
     },
-    [activeCharacter, sceneStates, imageConfig, updateSessionMessages, handleSaveSceneState]
+    [activeCharacter, sceneStates, resolveMotorsForCharacter, updateSessionMessages, handleSaveSceneState]
   );
 
   const handleSendMessage = async (text: string) => {
@@ -1877,6 +1977,7 @@ export default function App() {
             <LorebookView
               worlds={worlds}
               characters={characters}
+              motorPresets={motorPresets}
               onChangeWorlds={setWorlds}
             />
           )}
@@ -1886,6 +1987,7 @@ export default function App() {
               ttsConfig={ttsConfig}
               chatConfig={chatConfig}
               imageConfig={imageConfig}
+              motorPresets={motorPresets}
               serverInfo={serverInfo}
               activeCharacter={activeCharacter}
               unifiedJsonPreview={unifiedJsonPreview}
@@ -1906,6 +2008,7 @@ export default function App() {
               onChangeImageConfig={(patch) =>
                 setImageConfig((prev) => ({ ...prev, ...patch }))
               }
+              onChangeMotorPresets={setMotorPresets}
               onExportUnifiedJson={handleExportUnifiedJson}
               onImportUnifiedJson={handleImportJsonBundleOrCard}
               onResetFromZero={handleResetFromZero}

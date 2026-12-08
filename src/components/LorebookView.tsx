@@ -1,16 +1,24 @@
 import { useState } from 'react';
-import { BookOpen, Globe, Plus, Trash2 } from 'lucide-react';
-import type { CharacterCard, LorebookEntry, WorldInfo } from '../types/tavern';
+import { BookOpen, Cpu, Globe, Plus, Trash2 } from 'lucide-react';
+import type {
+  CharacterCard,
+  LorebookEntry,
+  MotorPresetCollection,
+  WorldInfo,
+} from '../types/tavern';
+import { DEFAULT_MOTOR_PRESET_COLLECTION } from '../data/presets';
 
 interface LorebookViewProps {
   worlds: WorldInfo[];
   characters: CharacterCard[];
+  motorPresets?: MotorPresetCollection;
   onChangeWorlds: (next: WorldInfo[]) => void;
 }
 
 export function LorebookView({
   worlds,
   characters,
+  motorPresets = DEFAULT_MOTOR_PRESET_COLLECTION,
   onChangeWorlds,
 }: LorebookViewProps) {
   const [selectedWorldId, setSelectedWorldId] = useState<string>(
@@ -224,6 +232,81 @@ export function LorebookView({
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Borrar mundo</span>
                 </button>
+              </div>
+
+              {/* Per-Collection (World) Motor Selectors */}
+              <div className="pt-4 border-t border-slate-800 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                  <Cpu className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Motores preguardados para {activeWorld.name} (opcional)</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Completador de texto
+                    </label>
+                    <select
+                      value={activeWorld.preferredChatPresetId || ''}
+                      onChange={(e) =>
+                        updateWorld(activeWorld.id, {
+                          preferredChatPresetId: e.target.value || undefined,
+                        })
+                      }
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                    >
+                      <option value="">Usar configuración global</option>
+                      {motorPresets.chatPresets.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Generador de imágenes
+                    </label>
+                    <select
+                      value={activeWorld.preferredImagePresetId || ''}
+                      onChange={(e) =>
+                        updateWorld(activeWorld.id, {
+                          preferredImagePresetId: e.target.value || undefined,
+                        })
+                      }
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                    >
+                      <option value="">Usar configuración global</option>
+                      {motorPresets.imagePresets.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Motor de voz (TTS)
+                    </label>
+                    <select
+                      value={activeWorld.preferredTtsPresetId || ''}
+                      onChange={(e) =>
+                        updateWorld(activeWorld.id, {
+                          preferredTtsPresetId: e.target.value || undefined,
+                        })
+                      }
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                    >
+                      <option value="">Usar configuración global</option>
+                      {motorPresets.ttsPresets.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               </div>
             </section>
 

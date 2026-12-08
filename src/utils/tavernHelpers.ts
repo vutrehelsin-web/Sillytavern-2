@@ -580,6 +580,15 @@ export function parseUnifiedWorkspaceJson(rawJson: string): UnifiedWorkspaceBund
               ? obj.descripcion
               : '',
         entries,
+        ...(typeof obj.preferredChatPresetId === 'string' && obj.preferredChatPresetId.trim()
+          ? { preferredChatPresetId: obj.preferredChatPresetId.trim() }
+          : {}),
+        ...(typeof obj.preferredImagePresetId === 'string' && obj.preferredImagePresetId.trim()
+          ? { preferredImagePresetId: obj.preferredImagePresetId.trim() }
+          : {}),
+        ...(typeof obj.preferredTtsPresetId === 'string' && obj.preferredTtsPresetId.trim()
+          ? { preferredTtsPresetId: obj.preferredTtsPresetId.trim() }
+          : {}),
       };
     })
     .filter((w) => w.name.length > 0);

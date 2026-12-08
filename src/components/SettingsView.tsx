@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookmarkPlus,
   CheckCircle2,
   Cpu,
   Download,
@@ -21,6 +22,10 @@ import type {
   ImageGenConfig,
   ImageGenSource,
   ModelValidationResult,
+  MotorPresetCollection,
+  SavedChatMotorPreset,
+  SavedImageMotorPreset,
+  SavedTtsMotorPreset,
   ServerConfigInfo,
   TtsConfig,
 } from '../types/tavern';
@@ -28,6 +33,7 @@ import {
   CAMI_POST_HISTORY_NOTE,
   CAMI_ROLEPLAY_SYSTEM_PROMPT,
   DEFAULT_IMAGE_GEN_CONFIG,
+  DEFAULT_MOTOR_PRESET_COLLECTION,
   ELEVENLABS_PRESET_VOICES,
   PRESET_VOICES,
 } from '../data/presets';
@@ -44,12 +50,14 @@ interface SettingsViewProps {
   ttsConfig: TtsConfig;
   chatConfig: ChatModelConfig;
   imageConfig: ImageGenConfig;
+  motorPresets?: MotorPresetCollection;
   serverInfo: ServerConfigInfo | null;
   activeCharacter: CharacterCard;
   unifiedJsonPreview: string;
   onChangeTtsConfig: (patch: Partial<TtsConfig>) => void;
   onChangeChatConfig: (patch: Partial<ChatModelConfig>) => void;
   onChangeImageConfig: (patch: Partial<ImageGenConfig>) => void;
+  onChangeMotorPresets?: (next: MotorPresetCollection) => void;
   onExportUnifiedJson: () => void;
   onImportUnifiedJson: (rawJson: string) => void;
   onResetFromZero: () => Promise<void>;
@@ -62,12 +70,14 @@ export function SettingsView({
   ttsConfig,
   chatConfig,
   imageConfig,
+  motorPresets = DEFAULT_MOTOR_PRESET_COLLECTION,
   serverInfo,
   activeCharacter,
   unifiedJsonPreview,
   onChangeTtsConfig,
   onChangeChatConfig,
   onChangeImageConfig,
+  onChangeMotorPresets,
   onExportUnifiedJson,
   onImportUnifiedJson,
   onResetFromZero,
@@ -111,6 +121,9 @@ export function SettingsView({
     message: string;
     models?: string[];
   } | null>(null);
+  const [newChatPresetLabel, setNewChatPresetLabel] = useState('');
+  const [newImagePresetLabel, setNewImagePresetLabel] = useState('');
+  const [newTtsPresetLabel, setNewTtsPresetLabel] = useState('');
 
   const [detectingTts, setDetectingTts] = useState(false);
   const [detectedTtsUrls, setDetectedTtsUrls] = useState<string[]>([]);
@@ -482,6 +495,98 @@ export function SettingsView({
     }
   };
 
+  const matchedTtsPreset = motorPresets.ttsPresets.find(
+    (p) =>
+      p.engineMode === ttsConfig.engineMode &&
+      (p.endpointUrl || '').trim().replace(/\/+$/, '') ===
+        (ttsConfig.endpointUrl || '').trim().replace(/\/+$/, '')
+  );
+
+  const matchedChatPreset = motorPresets.chatPresets.find((p) => {
+    if (p.provider !== chatConfig.provider) return false;
+    if (p.provider === 'gemini') {
+      return (p.geminiModel || 'gemini-4-hydrogen') === (chatConfig.geminiModel || 'gemini-4-hydrogen');
+    }
+    return (
+      normalizeChatBaseUrl(p.customBaseUrl || '') === normalizeChatBaseUrl(chatConfig.customBaseUrl || '') &&
+      (p.customModel || '').trim() === (chatConfig.customModel || '').trim()
+    );
+  });
+
+  const matchedImagePreset = motorPresets.imagePresets.find(
+    (p) =>
+      p.source === imageConfig.source &&
+      (p.endpointUrl || '').trim().replace(/\/+$/, '') ===
+        (imageConfig.endpointUrl || '').trim().replace(/\/+$/, '')
+  );
+
+  const handleSaveTtsPreset = () => {
+    if (!onChangeMotorPresets) return;
+    const label =
+      newTtsPresetLabel.trim() ||
+      `${ttsConfig.engineMode} (${ttsConfig.endpointUrl.trim() || 'integrado'})`;
+    const created: SavedTtsMotorPreset = {
+      id: `tts-custom-${Date.now().toString(36)}`,
+      label,
+      engineMode: ttsConfig.engineMode,
+      endpointUrl: ttsConfig.endpointUrl.trim(),
+    };
+    onChangeMotorPresets({
+      ...motorPresets,
+      ttsPresets: [...motorPresets.ttsPresets, created],
+    });
+    setNewTtsPresetLabel('');
+  };
+
+  const handleSaveChatPreset = () => {
+    if (!onChangeMotorPresets) return;
+    const label =
+      newChatPresetLabel.trim() ||
+      (chatConfig.provider === 'gemini'
+        ? `Gemini · ${chatConfig.geminiModel}`
+        : `${chatConfig.customModel || 'Ollama'} (${normalizeChatBaseUrl(chatConfig.customBaseUrl)})`);
+    const created: SavedChatMotorPreset = {
+      id: `chat-custom-${Date.now().toString(36)}`,
+      label,
+      provider: chatConfig.provider,
+      geminiModel: chatConfig.geminiModel,
+      customBaseUrl: normalizeChatBaseUrl(chatConfig.customBaseUrl),
+      customModel: chatConfig.customModel.trim(),
+      openrouterPreset: chatConfig.openrouterPreset,
+    };
+    onChangeMotorPresets({
+      ...motorPresets,
+      chatPresets: [...motorPresets.chatPresets, created],
+    });
+    setNewChatPresetLabel('');
+  };
+
+  const handleSaveImagePreset = () => {
+    if (!onChangeMotorPresets) return;
+    const cleanUrl = imageConfig.endpointUrl.trim().replace(/\/+$/, '');
+    const label =
+      newImagePresetLabel.trim() ||
+      (imageConfig.source === 'gemini'
+        ? 'Gemini Imagen'
+        : `Automatic1111 (${cleanUrl || 'sin URL'})`);
+    const created: SavedImageMotorPreset = {
+      id: `img-custom-${Date.now().toString(36)}`,
+      label,
+      source: imageConfig.source,
+      endpointUrl: cleanUrl,
+      width: imageConfig.width,
+      height: imageConfig.height,
+      steps: imageConfig.steps,
+      cfgScale: imageConfig.cfgScale,
+      samplerName: imageConfig.samplerName,
+    };
+    onChangeMotorPresets({
+      ...motorPresets,
+      imagePresets: [...motorPresets.imagePresets, created],
+    });
+    setNewImagePresetLabel('');
+  };
+
   const handleLoadFile = async (file: File | undefined) => {
     if (!file) return;
     setBundleMsg(null);
@@ -705,6 +810,71 @@ export function SettingsView({
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Volume2 className="w-4 h-4 text-amber-400" />
             <span>Motor de Voz (Chatterbox .wav + Voz Integrada)</span>
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
+            <label className="block text-xs font-medium text-slate-300">
+              Selector preguardado de Voz (sin escribir enlace)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={matchedTtsPreset?.id || ''}
+                onChange={(e) => {
+                  const found = motorPresets.ttsPresets.find(
+                    (p) => p.id === e.target.value
+                  );
+                  if (!found) return;
+                  onChangeTtsConfig({
+                    engineMode: found.engineMode,
+                    endpointUrl: found.endpointUrl,
+                  });
+                }}
+                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="">Personalizado / Manual</option>
+                {motorPresets.ttsPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              {matchedTtsPreset && !matchedTtsPreset.isBuiltin && onChangeMotorPresets && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeMotorPresets({
+                      ...motorPresets,
+                      ttsPresets: motorPresets.ttsPresets.filter(
+                        (p) => p.id !== matchedTtsPreset.id
+                      ),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs rounded-lg border border-red-800/60 text-red-300 hover:bg-red-950/40 cursor-pointer"
+                  title="Quitar del selector"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {onChangeMotorPresets && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newTtsPresetLabel}
+                  onChange={(e) => setNewTtsPresetLabel(e.target.value)}
+                  placeholder="Nombre para guardar enlace actual (ej. Chatterbox VPS)..."
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveTtsPreset}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>Guardar en selector</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -998,6 +1168,82 @@ export function SettingsView({
                   ? OPENROUTER_API_BASE_URL
                   : normalizeChatBaseUrl(chatConfig.customBaseUrl)}
             </span>
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
+            <label className="block text-xs font-medium text-slate-300">
+              Selector preguardado de Completador de Texto (sin escribir enlace)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={matchedChatPreset?.id || ''}
+                onChange={(e) => {
+                  const found = motorPresets.chatPresets.find(
+                    (p) => p.id === e.target.value
+                  );
+                  if (!found) return;
+                  onChangeChatConfig({
+                    provider: found.provider,
+                    ...(found.geminiModel ? { geminiModel: found.geminiModel } : {}),
+                    ...(found.customBaseUrl !== undefined
+                      ? { customBaseUrl: found.customBaseUrl }
+                      : {}),
+                    ...(found.customModel !== undefined
+                      ? { customModel: found.customModel }
+                      : {}),
+                    ...(found.openrouterPreset !== undefined
+                      ? { openrouterPreset: found.openrouterPreset }
+                      : {}),
+                  });
+                  setModelDetectError(null);
+                  setChatTestResult(null);
+                }}
+                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="">Personalizado / Manual</option>
+                {motorPresets.chatPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              {matchedChatPreset && !matchedChatPreset.isBuiltin && onChangeMotorPresets && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeMotorPresets({
+                      ...motorPresets,
+                      chatPresets: motorPresets.chatPresets.filter(
+                        (p) => p.id !== matchedChatPreset.id
+                      ),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs rounded-lg border border-red-800/60 text-red-300 hover:bg-red-950/40 cursor-pointer"
+                  title="Quitar del selector"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {onChangeMotorPresets && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newChatPresetLabel}
+                  onChange={(e) => setNewChatPresetLabel(e.target.value)}
+                  placeholder="Nombre para guardar enlace/modelo actual (ej. Colab LLaMA 3.2)..."
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveChatPreset}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>Guardar en selector</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="space-y-4">
@@ -1566,6 +1812,77 @@ export function SettingsView({
             >
               Restaurar preset realista (832×1216)
             </button>
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
+            <label className="block text-xs font-medium text-slate-300">
+              Selector preguardado de Motor de Imagen (sin escribir enlace)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={matchedImagePreset?.id || ''}
+                onChange={(e) => {
+                  const found = motorPresets.imagePresets.find(
+                    (p) => p.id === e.target.value
+                  );
+                  if (!found) return;
+                  onChangeImageConfig({
+                    source: found.source,
+                    endpointUrl: found.endpointUrl,
+                    ...(found.width ? { width: found.width } : {}),
+                    ...(found.height ? { height: found.height } : {}),
+                    ...(found.steps ? { steps: found.steps } : {}),
+                    ...(found.cfgScale ? { cfgScale: found.cfgScale } : {}),
+                    ...(found.samplerName ? { samplerName: found.samplerName } : {}),
+                  });
+                  setImageTestResult(null);
+                }}
+                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="">Personalizado / Manual</option>
+                {motorPresets.imagePresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              {matchedImagePreset && !matchedImagePreset.isBuiltin && onChangeMotorPresets && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeMotorPresets({
+                      ...motorPresets,
+                      imagePresets: motorPresets.imagePresets.filter(
+                        (p) => p.id !== matchedImagePreset.id
+                      ),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs rounded-lg border border-red-800/60 text-red-300 hover:bg-red-950/40 cursor-pointer"
+                  title="Quitar del selector"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {onChangeMotorPresets && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newImagePresetLabel}
+                  onChange={(e) => setNewImagePresetLabel(e.target.value)}
+                  placeholder="Nombre para guardar enlace actual (ej. Colab RealVisXL)..."
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveImagePreset}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>Guardar en selector</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

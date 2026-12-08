@@ -2,6 +2,10 @@ import type {
   CharacterCard,
   ChatModelConfig,
   ImageGenConfig,
+  MotorPresetCollection,
+  SavedChatMotorPreset,
+  SavedImageMotorPreset,
+  SavedTtsMotorPreset,
   TtsConfig,
   UnifiedWorkspaceBundle,
   UserPersona,
@@ -147,6 +151,130 @@ export const DEFAULT_IMAGE_GEN_CONFIG: ImageGenConfig = {
   negativePrompt:
     'cartoon, 3d render, plastic skin, extra fingers, deformed hands, blurry, watermark',
 };
+
+export const BUILTIN_CHAT_PRESETS: SavedChatMotorPreset[] = [
+  {
+    id: 'chat-gemini-hydrogen',
+    label: 'Gemini Integrado · gemini-4-hydrogen (Recomendado)',
+    provider: 'gemini',
+    geminiModel: 'gemini-4-hydrogen',
+    isBuiltin: true,
+  },
+  {
+    id: 'chat-gemini-lite',
+    label: 'Gemini Integrado · gemini-3.5-flash-lite (Alta disponibilidad)',
+    provider: 'gemini',
+    geminiModel: 'gemini-3.5-flash-lite',
+    isBuiltin: true,
+  },
+  {
+    id: 'chat-ollama-local',
+    label: 'Ollama Local (http://127.0.0.1:11434)',
+    provider: 'custom',
+    customBaseUrl: 'http://127.0.0.1:11434',
+    customModel: 'llama3.2:3b',
+    isBuiltin: true,
+  },
+  {
+    id: 'chat-openrouter-gemma',
+    label: 'OpenRouter · google/gemma-3-27b-it:free',
+    provider: 'custom',
+    customBaseUrl: 'https://openrouter.ai/api/v1',
+    customModel: 'google/gemma-3-27b-it:free',
+    openrouterPreset: 'roly-prosa-gema',
+    isBuiltin: true,
+  },
+];
+
+export const BUILTIN_IMAGE_PRESETS: SavedImageMotorPreset[] = [
+  {
+    id: 'img-gemini',
+    label: 'Gemini Imagen integrado (Sin túnel)',
+    source: 'gemini',
+    endpointUrl: '',
+    isBuiltin: true,
+  },
+  {
+    id: 'img-a1111-local',
+    label: 'Automatic1111 Local (http://127.0.0.1:7860)',
+    source: 'automatic1111',
+    endpointUrl: 'http://127.0.0.1:7860',
+    width: 832,
+    height: 1216,
+    steps: 28,
+    cfgScale: 6,
+    samplerName: 'DPM++ 2M Karras',
+    isBuiltin: true,
+  },
+  {
+    id: 'img-colab-realvis',
+    label: 'Colab RealVisXL (raised-lucky-physicians-leg.trycloudflare.com)',
+    source: 'automatic1111',
+    endpointUrl: 'https://raised-lucky-physicians-leg.trycloudflare.com',
+    width: 832,
+    height: 1216,
+    steps: 28,
+    cfgScale: 6,
+    samplerName: 'DPM++ 2M Karras',
+    isBuiltin: true,
+  },
+];
+
+export const BUILTIN_TTS_PRESETS: SavedTtsMotorPreset[] = [
+  {
+    id: 'tts-chatterbox-render',
+    label: 'Chatterbox Render (tts-delivery.onrender.com)',
+    engineMode: 'chatterbox',
+    endpointUrl: 'https://tts-delivery.onrender.com',
+    isBuiltin: true,
+  },
+  {
+    id: 'tts-chatterbox-local',
+    label: 'Chatterbox Local (http://127.0.0.1:8004)',
+    engineMode: 'chatterbox',
+    endpointUrl: 'http://127.0.0.1:8004',
+    isBuiltin: true,
+  },
+  {
+    id: 'tts-elevenlabs',
+    label: 'ElevenLabs (Voz clonada en la nube)',
+    engineMode: 'elevenlabs',
+    endpointUrl: '',
+    isBuiltin: true,
+  },
+  {
+    id: 'tts-gemini',
+    label: 'Gemini TTS integrado',
+    engineMode: 'gemini',
+    endpointUrl: '',
+    isBuiltin: true,
+  },
+];
+
+export const DEFAULT_MOTOR_PRESET_COLLECTION: MotorPresetCollection = {
+  chatPresets: BUILTIN_CHAT_PRESETS,
+  imagePresets: BUILTIN_IMAGE_PRESETS,
+  ttsPresets: BUILTIN_TTS_PRESETS,
+};
+
+export function mergeMotorPresetCollection(
+  saved?: Partial<MotorPresetCollection> | null
+): MotorPresetCollection {
+  const mergeList = <T extends { id: string; isBuiltin?: boolean }>(
+    builtins: T[],
+    incoming?: T[]
+  ): T[] => {
+    const custom = Array.isArray(incoming)
+      ? incoming.filter((item) => item && typeof item.id === 'string' && !builtins.some((b) => b.id === item.id))
+      : [];
+    return [...builtins, ...custom];
+  };
+  return {
+    chatPresets: mergeList(BUILTIN_CHAT_PRESETS, saved?.chatPresets),
+    imagePresets: mergeList(BUILTIN_IMAGE_PRESETS, saved?.imagePresets),
+    ttsPresets: mergeList(BUILTIN_TTS_PRESETS, saved?.ttsPresets),
+  };
+}
 
 export function createBlankWorkspaceState(): UnifiedWorkspaceBundle {
   const worldId = `mundo-${Date.now().toString(36)}`;
